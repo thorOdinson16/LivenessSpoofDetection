@@ -1,5 +1,10 @@
 """InsightFace wrapper: detection + 106 landmarks per frame, ArcFace embeddings on demand."""
 import threading
+
+try:  # importing torch first lets onnxruntime-gpu find torch's bundled CUDA/cuDNN (no-op on CPU-only machines)
+    import torch  # noqa: F401
+except Exception:  # noqa: BLE001
+    pass
 import cv2
 import numpy as np
 from insightface.app import FaceAnalysis

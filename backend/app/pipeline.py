@@ -51,7 +51,8 @@ class Pipeline:
         f = Frame(dummy, 0.0)
         self.engine.analyse(f)
         if self.device.available:
-            self.device.model.predict(dummy, imgsz=320, verbose=False)
+            for _ in range(2):
+                self.device.model.predict(dummy, imgsz=320, verbose=False, device=self.device.dev)
         self.ready = True
 
     # -- per frame (called as frames stream in, overlapping capture) --
@@ -71,17 +72,18 @@ class Pipeline:
         return quality.assess(fr, self.cfg)
 
     # -- whole burst --
-    def decide(self, frames: list[Frame], claimed_id: str | None = None, analysed: bool = False) -> dict:
+    def decide(self, frames: list[Frame], claimed_id: str | None = None, analysed: bool = False,
+               aws_future=None) -> dict:
         t0 = time.perf_counter()
         timings: dict[str, float] = {}
         try:
-            return self._decide(frames, claimed_id, analysed, t0, timings)
+            return self._decide(frames, claimed_id, analysed, t0, timings, aws_future)
         except Exception as e:  # fail safe: never ALLOW on error
             log.exception("decision error")
             return dict(outcome=fusion.VERIFY, reasons=[f"internal_error:{type(e).__name__}"], action="recapture",
                         decision_ms=(time.perf_counter() - t0) * 1000, timings=timings)
 
-    def _decide(self, frames, claimed_id, analysed, t0, timings):
+    def _decide(self, frames, claimed_id, analysed, t0, timings, aws_future=None):
         cfg = self.cfg
         if len(frames) < cfg["min_frames"] or len(frames) > cfg["max_frames"]:
             return dict(outcome=fusion.DENY, reasons=["session:bad_frame_count"], decision_ms=0.0)
@@ -127,8 +129,14 @@ class Pipeline:
         sharp = sorted(good, key=lambda f: f.quality.get("blur", 0), reverse=True)[:3]
         id_job = self.pool.submit(lambda: [self.engine.embed(f) for f in sharp])
         use_aws = self.aws and self.aws.available and not self.is_offline()
-        aws_job = self.pool.submit(self.aws.search, sharp[0].image) if use_aws else None
-        wait(list(jobs.values()) + [id_job] + ([aws_job] if aws_job else []), timeout=max(remaining, 0.05))
+        aws_job = aws_future if aws_future is not None else (
+            self.pool.submit(self.aws.search, sharp[0].image) if use_aws else None)
+        wait(list(jobs.values()) + [id_job], timeout=max(remaining, 0.05))        # the local checks are required
+        if aws_job is not None and not aws_job.done():
+            # Rekognition is only a second opinion: never let a slow network hold the decision hostage.
+            grace = float(self.cfg.get("aws", {}).get("grace_s", 0.35))
+            left = self.cfg["deadline_s"] - (time.perf_counter() - t0)
+            wait([aws_job], timeout=max(0.0, min(grace, left)))
 
         signals: dict[str, Signal] = {}
         for name, j in jobs.items():

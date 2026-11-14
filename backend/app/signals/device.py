@@ -11,6 +11,12 @@ DEVICE_CLASSES = {62: "tv", 63: "laptop", 67: "phone", 73: "book"}
 class DeviceFinder:
     def __init__(self):
         self.model = None
+        self.dev = "cpu"
+        try:
+            import torch
+            self.dev = 0 if torch.cuda.is_available() else "cpu"   # GPU when present: ~10 ms instead of ~250 ms/frame
+        except Exception:  # noqa: BLE001
+            pass
         try:
             from ultralytics import YOLO
             p = MODELS_DIR / "yolov8n.pt"
@@ -38,7 +44,7 @@ class DeviceFinder:
         best, best_cls = 0.0, None
         for i in idx:
             f = good[i]
-            r = self.model.predict(f.image, imgsz=320, conf=0.25, classes=list(DEVICE_CLASSES), verbose=False)[0]
+            r = self.model.predict(f.image, imgsz=320, conf=0.25, classes=list(DEVICE_CLASSES), verbose=False, device=self.dev)[0]
             fx1, fy1, fx2, fy2 = f.bbox
             farea = max((fx2 - fx1) * (fy2 - fy1), 1.0)
             for box, cls, conf in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(), r.boxes.conf.cpu().numpy()):
