@@ -144,7 +144,7 @@ export default function App() {
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('Connection failed')); });
       const reply = new Promise((res) => { ws.onmessage = (m) => res(JSON.parse(m.data)); });
       const hints = ['Look straight at the camera', 'Turn slightly left', 'Look straight', 'Turn slightly right', 'Look straight'];
-      await streamFrames(ws, 15, 150, (i, n) => hints[Math.floor((i / n) * hints.length)]);
+      await streamFrames(ws, 20, 500, (i, n) => hints[Math.floor((i / n) * hints.length)]);
       setPhase('deciding'); setPrompt('Saving…');
       ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim() }));
       const r = await reply;
