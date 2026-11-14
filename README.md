@@ -13,6 +13,7 @@ Built for the HID University Hackathon (Bangalore, 14 November 2026) with AWS. T
 |---|---|
 | **Replayed phone photo/video** | 0 of 96 accepted across 3 recorded people (including 1 held-out), after the anti-spoof gate. Before it, 3 of 55 videos got in. |
 | **The cost** | Real people get an immediate ALLOW for 20 of 20 clips for two people but only 2 of 14 for the third; the rest are asked for one more step. The 0.95 gate needs more people before it is trusted. |
+| **Identity (is it the right person?)** | 0 of 54 impostor attempts accepted and 0 of 27 real attempts rejected; real-person scores 0.69-0.97 vs impostors 0.04-0.33. Single-clip enrolment, 3 people, so a small and optimistic sample. |
 | **Not tested** | Printed photos, masks, more than 3 people, other cameras, the random-challenge step-up's accuracy, a real network cut. |
 | **Speed** | Local kiosk: median 1.83 s first frame to decision (worst 2.4 s over 10 runs). The cloud copy is slower from this location because of upload time, so the 2 s target is met by the local kiosk. |
 
@@ -60,7 +61,8 @@ python backend/run.py                     # kiosk API on http://localhost:8077
 cd frontend && npm install && npm run dev # UI on http://localhost:5173 (proxies to the API)
 ```
 Open the page, enter the admin code in the **Admin and audit** card, then **Enrol** yourself. The **People** tab edits
-roles, doors, validity dates and authenticators; **Audit** shows recent decisions and the chain check. A GPU is used for
+roles, doors, validity dates and authenticators; **Audit** shows recent decisions and the chain check; **Results** shows the measured
+liveness and identity numbers with their caveats. A GPU is used for
 face models and the phone finder when present (about 8x faster); the CPU path works everywhere.
 
 Tests: `python -m pytest backend/tests -q` (no models or AWS needed except the smoke test, which needs a face photo at
@@ -82,7 +84,7 @@ offline demo from the local kiosk with AWS as the central side.
 | `backend/app/` | FastAPI service: `pipeline.py` (decision pipeline), `fusion.py`, `policy.py` (schedule), `stepup.py`, `totp.py`, `identity.py`, `vault.py`, `audit.py`, `connectivity.py`, `providers/` (AWS), `signals/` (liveness checks) |
 | `backend/config/thresholds.yaml` | Every threshold and the campus schedule |
 | `frontend/src/` | React kiosk UI: verify, enrol, People, Audit, step-up cue, AWS liveness widget |
-| `eval/` | Consented-recording workflow, train/evaluate scripts, ISO-style results (`iso_report.py`), signal experiments |
+| `eval/` | Consented-recording workflow, train/evaluate scripts, ISO-style liveness results (`iso_report.py`), identity error rates (`identity_report.py`), importer for clips recorded elsewhere (`import_clips.py`), signal experiments |
 | `deploy/` | EC2 + CloudFront deployment |
 | `docs/` | Design and measurements ([SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md)), the [training worklog](docs/TRAINING_WORKLOG.md), history |
 

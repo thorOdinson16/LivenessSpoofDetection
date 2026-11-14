@@ -138,3 +138,19 @@ agreement. No cleanup is performed automatically during this task.
 ## Signal experiments
 
 `python eval/candidate_signals.py` (with `PYTHONPATH=backend`) compares candidate liveness checks on the **train and validation people only**; the held-out person is excluded unless `--include-test` is passed after the decision rule is frozen. Its result for the teammate's flatness, screen-pattern and glare checks is in docs/SYSTEM_DESIGN.md section 11.6.
+
+
+## Identity error rates
+
+`python eval/identity_report.py` (with `PYTHONPATH=backend`) enrols each recorded person in memory from their first usable live clip,
+then tests every other live clip as a genuine attempt and as an impostor attempt against each other person. It writes
+`eval/artifacts/identity_report.md/.json` (false accept, false reject, 1:N rank-1, score ranges, 95% intervals). Nothing touches the
+real gallery or AWS. Single-clip enrolment makes false rejects pessimistic.
+
+## Importing clips recorded elsewhere
+
+More people and more cameras are the most useful next data. A zip in the recorder's format (`clips/<id>/00.jpg..15.jpg` +
+`metadata.json`) from another machine can be merged with `python eval/import_clips.py clips.zip` (add `--dry-run` to only validate).
+Every clip is checked for consent, safe names, size limits, JPEG validity, timestamps, content hash and the rule that one person or
+session never appears in two splits; a bad clip is rejected whole. Use a unique participant id per real person across machines, then
+re-run `python eval/extract.py` so all rows come from one extractor version.

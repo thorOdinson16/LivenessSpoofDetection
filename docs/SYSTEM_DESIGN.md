@@ -421,3 +421,41 @@ lists every setting; `python deploy/deploy_aws.py update` ships new code to a ru
 More people are needed to re-check the 0.95 anti-spoof gate; printed photos and masks are untested; the step-up challenge and
 a genuine network cut have no measurements; the UI was built and compiled but not visually checked on a real camera in this
 round; local AWS credentials are temporary and expire.
+
+---
+
+## 13. Identity error rates, clip importer and results tab (after a second look at the teammate's repo)
+
+The teammate's latest commit imported our recorder's clips into their evaluation and recalibrated their own thresholds on the
+train and validation people. Two things carried over to us: they too found that a heuristic fused score leaks phone replays (they
+raised their allow threshold from 0.65 to 0.90 because replays reached 0.87), which matches our anti-spoof gate (11.6); and they
+loosened their blur cutoff because sharp 640-px webcam faces measured below the old limit. Our own blur cutoff (40) produced 4 of
+the held-out person's 14 live clips as unusable, but our evidence for relaxing it is only on that held-out person, so it is **not
+changed**; it should be re-checked when more people are recorded. Their occlusion thresholds are not relevant (no occlusion check here).
+
+### 13.1 Identity error rates (new: `eval/identity_report.py`)
+Evaluation gallery approach adapted from the teammate: each person is enrolled in memory from their first usable live clip and every
+other live clip is a genuine attempt and, against each other person's template, an impostor attempt.
+
+| Measure (3 people, 27 genuine, 54 impostor attempts) | Result |
+|---|---|
+| Impostor accepted at the ALLOW threshold (0.45) | 0 of 54 (95% CI 0-7%) |
+| Real person not immediately matched | 0 of 27 (0-12%) |
+| Face-only lookup ranks the right person first | 27 of 27 |
+| Score ranges | real 0.69-0.97, impostors 0.04-0.33 |
+
+This was the first identity measurement we had, and it exposed a flaw in a provisional value: the floor below which a face is
+denied (`identity.id_lo`, 0.30) sat inside the impostor range, so 4 of 54 impostors (7.4%) would have opened a step-up for the person
+they resembled (which could be used to spam that person with emailed codes or trigger lockouts). It is now 0.40 (0 of 54), still
+far below the lowest real score. Caveats: identity thresholds were set using all three recorded people (the held-out protocol applied
+to liveness only), enrolment from one short clip is harsher than the kiosk's multi-pose enrolment, and 3 people is a small sample.
+
+### 13.2 Clip importer (new: `eval/import_clips.py`)
+Merges zips of clips recorded on other machines, cameras or people with the recorder's validation plus archive safety checks
+(consent, safe names, size limits, JPEG validity, timestamps, content hash, no person or session in two splits; a bad clip is
+rejected whole; re-import changes nothing). This is how the 0.95 gate gets tested on more people and other cameras.
+
+### 13.3 Results tab
+Admin-only tab showing the liveness table (held-out person and pooled, with 95% intervals), the per-check AUC and the identity
+numbers, always next to their caveats. The data comes from the two report files; a deployment bundles those aggregate files
+(no images, no face data).
