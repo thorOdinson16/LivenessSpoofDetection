@@ -1,0 +1,266 @@
+{
+  "scope": "Baseline decision, conditional liveness-only replay on frozen recordings (identity assumed correct)",
+  "dataset_sha256": "9619ef40e9a9837239e5589ad179f9efe46c9838d137956063f6d18468b7a427",
+  "held_out_test": {
+    "clips": 38,
+    "participants": [
+      "p03"
+    ],
+    "scenarios": {
+      "phone_photo": {
+        "clips": 12,
+        "allow": 0,
+        "verify": 2,
+        "deny": 10,
+        "apcer": {
+          "k": 0,
+          "n": 12,
+          "rate": 0.0,
+          "ci95": [
+            0.0,
+            0.2425
+          ]
+        },
+        "acer": 0.0,
+        "tested": true
+      },
+      "phone_video": {
+        "clips": 12,
+        "allow": 0,
+        "verify": 3,
+        "deny": 9,
+        "apcer": {
+          "k": 0,
+          "n": 12,
+          "rate": 0.0,
+          "ci95": [
+            0.0,
+            0.2425
+          ]
+        },
+        "acer": 0.0,
+        "tested": true
+      },
+      "printed_photo": {
+        "clips": 0,
+        "allow": 0,
+        "verify": 0,
+        "deny": 0,
+        "apcer": {
+          "k": 0,
+          "n": 0,
+          "rate": null,
+          "ci95": null
+        },
+        "acer": null,
+        "tested": false
+      },
+      "mask": {
+        "clips": 0,
+        "allow": 0,
+        "verify": 0,
+        "deny": 0,
+        "apcer": {
+          "k": 0,
+          "n": 0,
+          "rate": null,
+          "ci95": null
+        },
+        "acer": null,
+        "tested": false
+      }
+    },
+    "live": {
+      "clips": 14,
+      "allow": 2,
+      "verify": 12,
+      "deny": 0,
+      "bpcer": {
+        "k": 0,
+        "n": 14,
+        "rate": 0.0,
+        "ci95": [
+          0.0,
+          0.2153
+        ]
+      },
+      "friction_rate": {
+        "k": 12,
+        "n": 14,
+        "rate": 0.8571,
+        "ci95": [
+          0.6006,
+          0.9599
+        ]
+      }
+    },
+    "leaked_attacks": []
+  },
+  "all_people_descriptive": {
+    "clips": 130,
+    "participants": [
+      "p01",
+      "p02",
+      "p03"
+    ],
+    "scenarios": {
+      "phone_photo": {
+        "clips": 41,
+        "allow": 0,
+        "verify": 10,
+        "deny": 31,
+        "apcer": {
+          "k": 0,
+          "n": 41,
+          "rate": 0.0,
+          "ci95": [
+            0.0,
+            0.0857
+          ]
+        },
+        "acer": 0.0,
+        "tested": true
+      },
+      "phone_video": {
+        "clips": 55,
+        "allow": 0,
+        "verify": 28,
+        "deny": 27,
+        "apcer": {
+          "k": 0,
+          "n": 55,
+          "rate": 0.0,
+          "ci95": [
+            0.0,
+            0.0653
+          ]
+        },
+        "acer": 0.0,
+        "tested": true
+      },
+      "printed_photo": {
+        "clips": 0,
+        "allow": 0,
+        "verify": 0,
+        "deny": 0,
+        "apcer": {
+          "k": 0,
+          "n": 0,
+          "rate": null,
+          "ci95": null
+        },
+        "acer": null,
+        "tested": false
+      },
+      "mask": {
+        "clips": 0,
+        "allow": 0,
+        "verify": 0,
+        "deny": 0,
+        "apcer": {
+          "k": 0,
+          "n": 0,
+          "rate": null,
+          "ci95": null
+        },
+        "acer": null,
+        "tested": false
+      }
+    },
+    "live": {
+      "clips": 34,
+      "allow": 22,
+      "verify": 12,
+      "deny": 0,
+      "bpcer": {
+        "k": 0,
+        "n": 34,
+        "rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1015
+        ]
+      },
+      "friction_rate": {
+        "k": 12,
+        "n": 34,
+        "rate": 0.3529,
+        "ci95": [
+          0.2149,
+          0.5209
+        ]
+      }
+    },
+    "leaked_attacks": []
+  },
+  "ablation_all_usable": {
+    "usable_clips": 96,
+    "checks": {
+      "antispoof": {
+        "label": "Anti-spoof model",
+        "auc": 0.998,
+        "live_clips": 30,
+        "attack_clips": 66
+      },
+      "device": {
+        "label": "Phone/screen finder",
+        "auc": 0.515,
+        "live_clips": 30,
+        "attack_clips": 66
+      },
+      "planar": {
+        "label": "Flat-surface test",
+        "auc": 0.561,
+        "live_clips": 30,
+        "attack_clips": 66
+      },
+      "moire": {
+        "label": "Screen-pattern test",
+        "auc": 0.5,
+        "live_clips": 30,
+        "attack_clips": 66
+      },
+      "motion": {
+        "label": "Natural motion",
+        "auc": 0.557,
+        "live_clips": 30,
+        "attack_clips": 66
+      }
+    }
+  },
+  "ablation_test_only": {
+    "usable_clips": 30,
+    "checks": {
+      "antispoof": {
+        "label": "Anti-spoof model",
+        "auc": 1.0,
+        "live_clips": 10,
+        "attack_clips": 20
+      },
+      "device": {
+        "label": "Phone/screen finder",
+        "auc": 0.5,
+        "live_clips": 10,
+        "attack_clips": 20
+      },
+      "planar": {
+        "label": "Flat-surface test",
+        "auc": 0.67,
+        "live_clips": 10,
+        "attack_clips": 20
+      },
+      "moire": {
+        "label": "Screen-pattern test",
+        "auc": 0.5,
+        "live_clips": 10,
+        "attack_clips": 20
+      },
+      "motion": {
+        "label": "Natural motion",
+        "auc": 0.365,
+        "live_clips": 10,
+        "attack_clips": 20
+      }
+    }
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "scope": "Face-match error rates on recorded live clips; in-memory gallery, single-clip enrolment, no AWS",
+  "people": [
+    "p01",
+    "p02",
+    "p03"
+  ],
+  "enrolled_from_clip": {
+    "p01": "eb365484",
+    "p02": "a79e7ad7",
+    "p03": "65a8c484"
+  },
+  "thresholds": {
+    "allow_needs_at_least": 0.45,
+    "below_this_is_denied": 0.4
+  },
+  "genuine_attempts": 27,
+  "impostor_attempts": 54,
+  "capture_failures_excluded": [
+    {
+      "person": "p03",
+      "clip": "21bcb992",
+      "good_frames": 3
+    },
+    {
+      "person": "p03",
+      "clip": "ffbab25e",
+      "good_frames": 2
+    },
+    {
+      "person": "p03",
+      "clip": "dd1ba470",
+      "good_frames": 0
+    },
+    {
+      "person": "p03",
+      "clip": "7d73e650",
+      "good_frames": 1
+    }
+  ],
+  "genuine_scores": {
+    "min": 0.691,
+    "median": 0.912,
+    "max": 0.966,
+    "n": 27
+  },
+  "impostor_scores": {
+    "min": 0.036,
+    "median": 0.235,
+    "max": 0.326,
+    "n": 54
+  },
+  "frr_at_allow_threshold": {
+    "k": 0,
+    "n": 27,
+    "rate": 0.0,
+    "ci95": [
+      0.0,
+      0.1246
+    ]
+  },
+  "frr_hard_reject": {
+    "k": 0,
+    "n": 27,
+    "rate": 0.0,
+    "ci95": [
+      0.0,
+      0.1246
+    ]
+  },
+  "far_at_allow_threshold": {
+    "k": 0,
+    "n": 54,
+    "rate": 0.0,
+    "ci95": [
+      0.0,
+      0.0664
+    ]
+  },
+  "far_at_deny_threshold": {
+    "k": 0,
+    "n": 54,
+    "rate": 0.0,
+    "ci95": [
+      0.0,
+      0.0664
+    ]
+  },
+  "rank1_1toN": {
+    "k": 27,
+    "n": 27,
+    "rate": 1.0,
+    "ci95": [
+      0.8754,
+      1.0
+    ]
+  },
+  "caveats": [
+    "3 people, one webcam",
+    "enrolment from one short clip (kiosk enrolment is multi-pose: real false rejects should be lower)",
+    "repeated clips of a person are correlated, intervals are optimistic"
+  ]
+}

@@ -21,7 +21,11 @@ __pycache__/
 
 # Consented temporary recordings, derived features and experiment artifacts
 eval/data/
-eval/artifacts/
+eval/artifacts/*
+!eval/artifacts/iso_report.json
+!eval/artifacts/iso_report.md
+!eval/artifacts/identity_report.json
+!eval/artifacts/identity_report.md
 backend/config/trained_fusion.json
 
 # keep the template, ignore real env files
