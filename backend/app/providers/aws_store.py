@@ -47,13 +47,14 @@ class AwsStore:
 
     # ---- gallery ----
     def save_person(self, pid: str, name: str, templates: list, email: str | None = None,
-                    role: str | None = None, policy: dict | None = None):
+                    role: str | None = None, policy: dict | None = None, totp: str | None = None):
         self._bg(lambda: self.ddb.put_item(TableName=GALLERY_TABLE, Item={
             "person_id": {"S": pid}, "name": {"S": name},
             "templates": {"S": vault.enc_str(json.dumps([t.tolist() for t in templates]))},
             "updated": {"N": str(int(time.time()))}, **({"email": {"S": email}} if email else {}),
             **({"role": {"S": role}} if role else {}),
-            **({"policy": {"S": json.dumps(policy)}} if policy else {})}))
+            **({"policy": {"S": json.dumps(policy)}} if policy else {}),
+            **({"totp": {"S": vault.enc_str(totp)}} if totp else {})}))
 
     def delete_person(self, pid: str):
         self._bg(lambda: self.ddb.delete_item(TableName=GALLERY_TABLE, Key={"person_id": {"S": pid}}))
@@ -72,7 +73,8 @@ class AwsStore:
                         self.plain_remote.append(it["person_id"]["S"])
                     try:
                         out[it["person_id"]["S"]] = {"name": it["name"]["S"], "email": it.get("email", {}).get("S"), "role": it.get("role", {}).get("S"),
-                                                      "policy": json.loads(it["policy"]["S"]) if "policy" in it else None, "templates": json.loads(vault.dec_str(it["templates"]["S"]))}
+                                                      "policy": json.loads(it["policy"]["S"]) if "policy" in it else None,
+                                                      "totp": vault.dec_str(it["totp"]["S"]) if "totp" in it else None, "templates": json.loads(vault.dec_str(it["templates"]["S"]))}
                     except ValueError as e:      # wrong data key for this item: skip it (that person is not recognised)
                         log.error("cannot decrypt central templates for %s: %s", it["person_id"]["S"], e)
                 if "LastEvaluatedKey" not in r:

@@ -1,4 +1,4 @@
-"""Fusion + fail-safe decision logic (see SYSTEM_DESIGN.md section 4)."""
+"""Fusion + fail-safe decision logic (see docs/SYSTEM_DESIGN.md section 4)."""
 import numpy as np
 
 ALLOW, VERIFY, DENY = "ALLOW", "REQUEST_VERIFICATION", "DENY"

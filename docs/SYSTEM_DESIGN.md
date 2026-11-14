@@ -227,7 +227,7 @@ HIDHack/
 │   ├── record.py                # dataset recording tool
 │   ├── eval.py                  # metrics + report
 │   └── calibrate.py             # fit fusion model + thresholds
-└── SYSTEM_DESIGN.md
+└── docs/SYSTEM_DESIGN.md
 ```
 
 ---
@@ -300,7 +300,7 @@ service (same code), so it keeps deciding when central is unreachable.
 ## 11. Measured findings (14 November 2026) and corrections
 
 These come from the frozen recordings (130 clips, 3 consenting people, laptop webcam, phone-photo and phone-video
-replays only; see `TRAINING_WORKLOG.md`, `eval/artifacts/iso_report.md`) and from timing runs. They are preliminary
+replays only; see `docs/TRAINING_WORKLOG.md`, `eval/artifacts/iso_report.md`) and from timing runs. They are preliminary
 and descriptive; three people is not a basis for a generalisation, fairness or certification claim.
 
 ### 11.1 Correction to section 2 (spoof coverage)

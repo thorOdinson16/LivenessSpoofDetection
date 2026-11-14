@@ -28,7 +28,7 @@ def main():
     from app import quality
     from app.config import load_thresholds
     from app.face_engine import FaceEngine
-    from app.signals import flow_flatness, screen_glare
+    from app.signals.experimental import flow_flatness, screen_glare
     from app.types import Frame
 
     cfg = load_thresholds(ROOT / "backend/config/thresholds.yaml")

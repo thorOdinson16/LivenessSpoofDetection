@@ -8,7 +8,7 @@ Agreed first step: train a fusion classifier over the existing signal features, 
 the manually weighted baseline, and activate only if evidence supports it. Deadline: **15:00 IST,
 14 November 2026**. User explicitly requested documenting all work in Markdown.
 
-Read `TRAINING_WORKLOG.md` and `eval/README.md` for implementation history and commands.
+Read `docs/TRAINING_WORKLOG.md` and `eval/README.md` for implementation history and commands.
 Do not restart recording or rebuild the workflow. Collection and initial training are complete.
 User has now explicitly handed continuation back to Claude.
 

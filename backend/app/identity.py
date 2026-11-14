@@ -22,8 +22,9 @@ def _templates(d: dict) -> list:
 
 
 def _person(d: dict) -> dict:
+    secret = vault.dec_str(d["totp_enc"]) if d.get("totp_enc") else d.get("totp")
     return {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
-            "templates": _templates(d)}
+            "totp": secret, "templates": _templates(d)}
 
 
 class Gallery:
@@ -71,23 +72,26 @@ class Gallery:
                         log.error("cannot read central templates for %s: %s", pid, e)
             for pid in getattr(self.store, "plain_remote", []):    # central copy was plaintext: re-push encrypted
                 if pid in self.people:
-                    d = self.people[pid]
-                    self.store.save_person(pid, d["name"], d["templates"], d.get("email"), d.get("role"), d.get("policy"))
+                    self._push(pid)
             if not first:       # revocation: someone deleted centrally must disappear from the offline cache too
                 now = time.time()
                 for pid in [p for p in self.people if p not in remote and now - self._written.get(p, 0) > 120]:
                     self.people.pop(pid, None)
-            for pid, d in list(self.people.items()):
-                if pid not in remote:
-                    self.store.save_person(pid, d["name"], d["templates"], d.get("email"), d.get("role"), d.get("policy"))
+            for pid in [p for p in self.people if p not in remote]:
+                self._push(pid)
             if len(self.people) != local_count or not first:
                 self.save()
             self.last_sync = time.time()
         return True
 
+    def _push(self, pid: str):
+        d = self.people[pid]
+        self.store.save_person(pid, d["name"], d["templates"], d.get("email"), d.get("role"), d.get("policy"), d.get("totp"))
+
     def save(self):
         raw = {pid: {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
-                     "templates_enc": vault.enc_str(json.dumps([t.tolist() for t in d["templates"]]))}
+                     "templates_enc": vault.enc_str(json.dumps([t.tolist() for t in d["templates"]])),
+                     **({"totp_enc": vault.enc_str(d["totp"])} if d.get("totp") else {})}
                for pid, d in self.people.items()}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(raw), encoding="utf-8")
@@ -100,12 +104,12 @@ class Gallery:
             raise ValueError("need at least 3 face embeddings to enrol")
         mean = _norm(np.mean(embs, axis=0))
         with self._lock:
-            self.people[pid] = {"name": name, "email": email, "role": role, "policy": policy,
+            self.people[pid] = {"name": name, "email": email, "role": role, "policy": policy, "totp": None,
                                 "templates": [mean] + embs[:7]}
             self._written[pid] = time.time()
             self.save()
             if self.store:
-                self.store.save_person(pid, name, self.people[pid]["templates"], email, role, policy)
+                self._push(pid)
 
     def set_policy(self, pid: str, role: str | None, policy: dict | None):
         with self._lock:
@@ -114,7 +118,15 @@ class Gallery:
             self._written[pid] = time.time()
             self.save()
             if self.store:
-                self.store.save_person(pid, p["name"], p["templates"], p.get("email"), role, policy)
+                self._push(pid)
+
+    def set_totp(self, pid: str, secret: str | None):
+        with self._lock:
+            self.people[pid]["totp"] = secret
+            self._written[pid] = time.time()
+            self.save()
+            if self.store:
+                self._push(pid)
 
     def delete(self, pid):
         with self._lock:

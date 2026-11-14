@@ -8,7 +8,7 @@ import time
 import cv2
 import numpy as np
 
-from ..types import Signal
+from ...types import Signal
 
 PEAK_FLAT, PEAK_SCREEN = 4.0, 9.0
 GLARE_CLEAN, GLARE_BAD = 0.004, 0.04

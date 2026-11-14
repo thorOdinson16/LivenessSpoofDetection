@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 import datetime as dt
 
-from . import fusion, policy, stepup
+from . import fusion, policy, stepup, totp
 from .audit import AuditLog
 from .connectivity import Connectivity
 from .pipeline import Pipeline
@@ -259,6 +259,27 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
         return
 
 
+PENDING_TTL = 120.0
+
+
+def register_pending(person_id: str, zone: str | None):
+    """A face attempt matched this person but needs more proof. Codes are only accepted after such an attempt, for the
+    door that attempt was at (the client cannot switch doors), so a code alone can never open anything."""
+    state.setdefault("pending", {})[person_id] = {"ts": time.time(), "zone": zone}
+
+
+def pending_for(person_id: str):
+    p = state.setdefault("pending", {}).get(person_id)
+    if p and time.time() - p["ts"] <= PENDING_TTL:
+        return p
+    state["pending"].pop(person_id, None)
+    return None
+
+
+def stepup_guard() -> "stepup.AttemptGuard":
+    return state.setdefault("stepup_guard", stepup.AttemptGuard(3, 60))
+
+
 def check_zone(zone: str | None) -> str:
     cfg = state["pipe"].cfg["policy"]
     if zone is None:
@@ -331,6 +352,12 @@ def finalize(out: dict, sess: dict, frames) -> dict:
             out.update(outcome=fusion.DENY, reasons=out["reasons"] + ["stepup:locked_out"])
     elif out["outcome"] == fusion.ALLOW:
         guard.reset(sess["key"])
+    if out["outcome"] == fusion.VERIFY and person_id:
+        ident = out.get("identity") or {}
+        if (ident.get("best", 0) >= cfg["identity"]["id_lo"] and not ident.get("error")
+                and not any(str(x).startswith("spoof:") for x in out.get("reasons", []))):
+            register_pending(person_id, sess.get("zone"))
+            out["stepup_person"] = person_id
     return out
 
 
@@ -345,6 +372,8 @@ def otp_request(r: OtpReq):
     person = state["pipe"].gallery.people.get(r.person_id)
     if not person:
         raise HTTPException(404, "unknown person")
+    if not pending_for(r.person_id):
+        raise HTTPException(403, "face check required first")
     email = person.get("email")
     if not email:
         raise HTTPException(409, "no email on file for this person")
@@ -367,11 +396,101 @@ class OtpVerify(BaseModel):
 def otp_verify(r: OtpVerify):
     if state["net"].offline:
         raise HTTPException(503, "offline: emailed codes are unavailable")
+    pend = pending_for(r.person_id)
+    if not pend:
+        raise HTTPException(403, "face check required first")
+    g, key = stepup_guard(), "otp:" + r.person_id
+    if g.locked(key) > 0:
+        raise HTTPException(429, f"locked_out:{int(g.locked(key)) + 1}s")
     ok = state["otp"].verify(r.person_id, r.code)
+    g.reset(key) if ok else g.fail(key)
     out = {"outcome": fusion.ALLOW if ok else fusion.DENY, "reasons": ["otp_ok" if ok else "otp_failed"],
            "identity": {"best_id": r.person_id}}
-    out = policy_gate(out, r.person_id, check_zone(r.zone), True)       # an OTP must not bypass the schedule
+    out = policy_gate(out, r.person_id, pend["zone"], True)             # a code must not bypass the schedule
+    if ok:
+        state["pending"].pop(r.person_id, None)
     state["audit"].write("decision", r.person_id, out)
+    return out
+
+
+class TotpVerify(BaseModel):
+    person_id: str
+    code: str
+
+
+@app.post("/api/totp/verify")
+def totp_verify(r: TotpVerify):
+    """Authenticator-app code. Needs no network, so it is the offline step-up. Bound to a prior face attempt."""
+    person = state["pipe"].gallery.people.get(r.person_id)
+    if not person or not person.get("totp"):
+        raise HTTPException(409, "no authenticator set up for this person")
+    pend = pending_for(r.person_id)
+    if not pend:
+        raise HTTPException(403, "face check required first")
+    g, key = stepup_guard(), "totp:" + r.person_id
+    if g.locked(key) > 0:
+        raise HTTPException(429, f"locked_out:{int(g.locked(key)) + 1}s")
+    last = state.setdefault("totp_last", {})
+    step = totp.verify(person["totp"], r.code, last_step=last.get(r.person_id))
+    ok = step is not None
+    if ok:
+        last[r.person_id] = step
+        g.reset(key)
+    else:
+        g.fail(key)
+    out = {"outcome": fusion.ALLOW if ok else fusion.DENY, "reasons": ["totp_ok" if ok else "totp_failed"],
+           "identity": {"best_id": r.person_id}}
+    out = policy_gate(out, r.person_id, pend["zone"], True)
+    if ok:
+        state["pending"].pop(r.person_id, None)
+    state["audit"].write("decision", r.person_id, out)
+    return out
+
+
+@app.post("/api/people/{person_id}/totp", dependencies=[Depends(require_admin)])
+def totp_setup(person_id: str):
+    """Create or rotate a person's authenticator secret. The secret is shown once, in the response."""
+    pipe: Pipeline = state["pipe"]
+    if state["net"].offline:
+        raise HTTPException(503, "offline: needs the central server")
+    person = pipe.gallery.people.get(person_id)
+    if not person:
+        raise HTTPException(404, "unknown person")
+    secret = totp.new_secret()
+    pipe.gallery.set_totp(person_id, secret)
+    state.setdefault("totp_last", {}).pop(person_id, None)
+    state["audit"].write("totp_setup", person_id, {"outcome": "UPDATED"})
+    return {"secret": secret, "uri": totp.provisioning_uri(secret, person["name"] + " (" + person_id + ")")}
+
+
+@app.get("/api/admin/people", dependencies=[Depends(require_admin)])
+def admin_people():
+    cfg = state["pipe"].cfg["policy"]
+    out = []
+    for pid, v in state["pipe"].gallery.people.items():
+        pol = v.get("policy") or {}
+        out.append({"person_id": pid, "name": v["name"], "email": v.get("email"),
+                    "role": v.get("role") or cfg["default_role"], "has_totp": bool(v.get("totp")),
+                    "zones": pol.get("zones"), "valid_from": pol.get("valid_from"), "valid_to": pol.get("valid_to")})
+    return out
+
+
+@app.get("/api/admin/audit", dependencies=[Depends(require_admin)])
+def admin_audit(n: int = 30):
+    """Most recent audit records (metadata only: no images, no templates)."""
+    path = state["audit"].path
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()[-max(1, min(n, 200)):]
+    out = []
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        out.append({"ts": r.get("ts"), "kind": r.get("kind"), "subject": r.get("subject"), "outcome": r.get("outcome"),
+                    "reasons": r.get("reasons"), "mode": "offline" if r.get("offline") else "online",
+                    "zone": (r.get("schedule") or {}).get("zone"), "live": r.get("live")})
     return out
 
 

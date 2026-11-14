@@ -10,7 +10,7 @@ import time
 import cv2
 import numpy as np
 
-from ..types import Signal
+from ...types import Signal
 
 LK = dict(winSize=(21, 21), maxLevel=3, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
 MIN_MOTION = 0.01      # similarity residual / face width needed before a pair can judge
