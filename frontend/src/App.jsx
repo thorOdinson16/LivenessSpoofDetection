@@ -38,7 +38,14 @@ const REASON_TEXT = {
   stepup_challenge_passed: 'Challenge passed',
   live_and_identity_match: 'Live person, identity matches',
 };
-const reasonText = (r) => REASON_TEXT[r] || r.replace(/[:_]/g, ' ');
+REASON_TEXT['schedule_exception_verified'] = 'Extra verification passed for this schedule exception';
+REASON_TEXT['offline:challenge_required'] = 'Offline mode: an active challenge is required before entry';
+REASON_TEXT['offline:cache_stale'] = 'Offline data is too old to trust: access denied';
+const reasonText = (r) => {
+  if (REASON_TEXT[r]) return REASON_TEXT[r];
+  if (r.startsWith('schedule:')) { const t = r.slice(9); return 'Schedule: ' + t.charAt(0).toUpperCase() + t.slice(1); }
+  return r.replace(/[:_]/g, ' ');
+};
 
 function frameBuffer(tsSec, jpegBlob) {
   return jpegBlob.arrayBuffer().then((buf) => {
@@ -63,6 +70,11 @@ export default function App() {
   const [enrollId, setEnrollId] = useState('');
   const [enrollName, setEnrollName] = useState('');
   const [enrollEmail, setEnrollEmail] = useState('');
+  const [enrollRole, setEnrollRole] = useState('student');
+  const [zone, setZone] = useState('main-gate');
+  const [pol, setPol] = useState(null);
+  const [net, setNet] = useState(null);
+  const [linkLost, setLinkLost] = useState(false);
   const [lvOpen, setLvOpen] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpInfo, setOtpInfo] = useState(null);
@@ -85,7 +97,38 @@ export default function App() {
       .catch(() => setCamErr('Cannot access the camera. Allow camera permission and reload.'));
     fetch('/health').then((r) => r.json()).then(setHealth).catch(() => setHealth({ ready: false }));
     loadPeople();
+    fetch('/api/policy').then((r) => r.json()).then((p) => { setPol(p); setZone(p.default_zone); }).catch(() => {});
   }, [loadPeople]);
+
+  // Kiosk heartbeat: mode (online/offline), sync queue, demo clock. Two misses in a row = lost contact => locked.
+  useEffect(() => {
+    let misses = 0, alive = true;
+    const poll = async () => {
+      try {
+        const r = await fetch('/api/status', { cache: 'no-store' });
+        if (!r.ok) throw new Error('bad status');
+        const j = await r.json();
+        if (!alive) return;
+        misses = 0; setLinkLost(false); setNet(j);
+      } catch {
+        misses += 1;
+        if (alive && misses >= 2) setLinkLost(true);
+      }
+    };
+    poll();
+    const t = setInterval(poll, 3000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+
+  const refreshStatus = () => fetch('/api/status').then((r) => r.json()).then(setNet).catch(() => {});
+  const setOffline = async (on) => {
+    await fetch('/api/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ simulate: on }) });
+    refreshStatus();
+  };
+  const setClock = async (preset) => {
+    await fetch('/api/demo/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preset }) });
+    refreshStatus();
+  };
 
   const grab = async () => {
     const v = videoRef.current, c = canvasRef.current;
@@ -114,7 +157,7 @@ export default function App() {
     try {
       const sres = await fetch('/api/session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ claimed_id: claimed || null, stepup }),
+        body: JSON.stringify({ claimed_id: claimed || null, stepup, zone }),
       });
       if (!sres.ok) throw new Error((await sres.json()).detail || 'Could not start session');
       const s = await sres.json();
@@ -150,7 +193,7 @@ export default function App() {
       const hints = ['Look straight at the camera', 'Turn slightly left', 'Look straight', 'Turn slightly right', 'Look straight'];
       await streamFrames(ws, 20, 500, (i, n) => hints[Math.floor((i / n) * hints.length)]);
       setPhase('deciding'); setPrompt('Saving…');
-      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim() }));
+      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim(), role: enrollRole }));
       const r = await reply;
       if (!r.ok) throw new Error(r.reason || 'Enrolment failed');
       await loadPeople();
@@ -169,12 +212,14 @@ export default function App() {
     setOtpInfo(r.ok ? j : { error: why.startsWith('no email') ? 'No email on file. Re-enrol with an email address.' : why.startsWith('email_not_sent') ? 'Email could not be sent (is the address verified in SES?)' : 'Could not send code' });
   };
   const verifyOtp = async () => {
-    const r = await (await fetch('/api/otp/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person_id: claimed, code: otpCode }) })).json();
-    setResult((prev) => ({ ...prev, outcome: r.outcome, reasons: r.reasons, action: null, otp: true }));
+    const r = await (await fetch('/api/otp/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person_id: claimed, code: otpCode, zone }) })).json();
+    setResult((prev) => ({ ...prev, ...r, signals: undefined, live: undefined, client_ms: null, action: r.action || null, otp: true }));
     setOtpInfo(null); setOtpCode('');
   };
 
   const busy = phase === 'capturing' || phase === 'deciding';
+  const offline = net?.mode === 'offline';
+  const locked = linkLost;
   const camClass = phase === 'capturing' ? 'rec' : result?.outcome === 'ALLOW' ? 'allow' : result?.outcome === 'DENY' ? 'deny' : result?.outcome === 'REQUEST_VERIFICATION' ? 'verify' : '';
   const chip = phase === 'capturing' ? 'Capturing' : phase === 'deciding' ? 'Analysing' : 'Ready';
   const switchTab = (t) => { setTab(t); setResult(null); setPhase('idle'); setError(null); };
@@ -188,8 +233,9 @@ export default function App() {
           <span className="title">Liveness Check</span>
         </div>
         <div className="status">
-          <i className={`dot ${health?.ready ? 'on' : ''}`} />
-          {health ? (health.ready ? `System ready · ${health.enrolled} enrolled` : 'Server not ready') : 'Connecting…'}
+          <i className={`dot ${linkLost ? 'bad' : offline ? 'warn' : health?.ready ? 'on' : ''}`} />
+          {linkLost ? 'Kiosk service unreachable' : offline ? 'Offline fail-safe' : health ? (health.ready ? `Online · ${health.enrolled} enrolled` : 'Server not ready') : 'Connecting…'}
+          {net?.clock?.now && <span className={`clock ${net.clock.demo ? 'demo' : ''}`}>{net.clock.demo ? 'Demo clock ' : ''}{net.clock.now}</span>}
         </div>
         <div className="seg">
           <button className={tab === 'verify' ? 'on' : ''} onClick={() => switchTab('verify')}>Verify</button>
@@ -204,6 +250,20 @@ export default function App() {
           )}
         </button>
       </header>
+
+      {locked && (
+        <div className="banner bad"><b>Access locked.</b> This kiosk lost contact with its decision service. No one can be admitted until it reconnects.</div>
+      )}
+      {!locked && offline && (
+        <div className="banner warn">
+          <b>Offline fail-safe mode.</b> Central services are unreachable, so decisions use stricter local checks and an active
+          challenge is required before entry. Emailed codes, AWS liveness and enrolment are paused.
+          {net.pending_sync > 0 && <span> {net.pending_sync} decision{net.pending_sync === 1 ? '' : 's'} waiting to sync.</span>}
+        </div>
+      )}
+      {!locked && !offline && net?.last_flush_count > 0 && net.last_flush && (Date.now() / 1000 - net.last_flush) < 60 && (
+        <div className="banner ok">Back online. {net.last_flush_count} offline decision{net.last_flush_count === 1 ? '' : 's'} synced to the central log.</div>
+      )}
 
       <main className="layout">
         <section className="card stage">
@@ -222,10 +282,16 @@ export default function App() {
                 <label>Identity</label>
                 <select value={claimed} onChange={(e) => setClaimed(e.target.value)} disabled={busy}>
                   <option value="">Face only: search everyone</option>
-                  {people.map((p) => <option key={p.person_id} value={p.person_id}>{p.name} · {p.person_id}</option>)}
+                  {people.map((p) => <option key={p.person_id} value={p.person_id}>{p.name} · {p.person_id} · {p.role}</option>)}
                 </select>
               </div>
-              <button className="btn primary" disabled={busy || !health?.ready} onClick={() => runVerify(false)}>
+              <div className="field" style={{ maxWidth: 170 }}>
+                <label>Door</label>
+                <select value={zone} onChange={(e) => setZone(e.target.value)} disabled={busy}>
+                  {(pol?.zones || ['main-gate']).map((z) => <option key={z} value={z}>{z.replace('-', ' ')}</option>)}
+                </select>
+              </div>
+              <button className="btn primary" disabled={busy || locked || !health?.ready} onClick={() => runVerify(false)}>
                 {busy ? 'Working…' : 'Start check'}
               </button>
             </div>
@@ -233,8 +299,12 @@ export default function App() {
             <div className="controls">
               <div className="field"><label>Badge / ID</label><input value={enrollId} onChange={(e) => setEnrollId(e.target.value)} placeholder="emp-001" /></div>
               <div className="field"><label>Full name</label><input value={enrollName} onChange={(e) => setEnrollName(e.target.value)} placeholder="Jane Doe" /></div>
+              <div className="field" style={{ maxWidth: 150 }}><label>Role</label>
+                <select value={enrollRole} onChange={(e) => setEnrollRole(e.target.value)}>
+                  {Object.keys(pol?.roles || { student: 1 }).map((r) => <option key={r} value={r}>{r}</option>)}
+                </select></div>
               <div className="field"><label>Email (for codes)</label><input type="email" value={enrollEmail} onChange={(e) => setEnrollEmail(e.target.value)} placeholder="name@example.com" /></div>
-              <button className="btn primary" disabled={busy || !enrollId.trim() || !enrollName.trim()} onClick={runEnroll}>{busy ? 'Working…' : 'Enrol face'}</button>
+              <button className="btn primary" disabled={busy || locked || offline || !enrollId.trim() || !enrollName.trim()} onClick={runEnroll}>{busy ? 'Working…' : 'Enrol face'}</button>
             </div>
           )}
           {error && <p className="msg bad">{error}</p>}
@@ -248,9 +318,9 @@ export default function App() {
               <div className="cap">Additional verification</div>
               <div className="btnrow">
                 <button className="btn primary" onClick={() => runVerify(true)} disabled={busy}>Quick challenge</button>
-                <button className="btn" onClick={() => setLvOpen(true)} disabled={busy}>AWS liveness check</button>
+                <button className="btn" onClick={() => setLvOpen(true)} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>AWS liveness check</button>
                 <button className="btn" onClick={() => runVerify(false)} disabled={busy}>Recapture</button>
-                {claimed && <button className="btn" onClick={requestOtp} disabled={busy}>Email a code</button>}
+                {claimed && <button className="btn" onClick={requestOtp} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>Email a code</button>}
               </div>
               {otpInfo && (
                 <div className="otp">
@@ -268,10 +338,34 @@ export default function App() {
           {result?.signals && <Signals s={result.signals} />}
         </aside>
       </main>
+      {net?.demo_controls && (
+        <section className="card demo">
+          <div className="cap">Demo controls</div>
+          <div className="demo-row">
+            <div className="field">
+              <label>Campus clock</label>
+              <select value={net.clock.demo ? 'custom' : 'live'} onChange={(e) => e.target.value !== 'custom' && setClock(e.target.value)}>
+                <option value="live">Live time</option>
+                <option value="weekday_day">Weekday 10:00</option>
+                <option value="weekday_grace">Weekday 20:10 (just after student hours)</option>
+                <option value="weekday_night">Weekday 23:00</option>
+                <option value="weekend">Saturday 11:00</option>
+                {net.clock.demo && <option value="custom" disabled>Demo clock active</option>}
+              </select>
+            </div>
+            <label className="switch">
+              <input type="checkbox" checked={!!net.simulated} onChange={(e) => setOffline(e.target.checked)} />
+              <span>Simulate lost connection</span>
+            </label>
+            <span className="hint">{net.pending_sync > 0 ? `${net.pending_sync} decision(s) queued for sync` : 'Sync queue empty'}</span>
+          </div>
+        </section>
+      )}
       {lvOpen && (
         <Suspense fallback={null}>
           <AwsLiveness
             claimed={claimed}
+            zone={zone}
             theme={theme}
             onCancel={() => setLvOpen(false)}
             onDone={(out) => { setLvOpen(false); setResult(out); setOtpInfo(null); }}
@@ -312,6 +406,13 @@ function Result({ r }) {
         </div>
       </div>
       <ul className="reasons">{(r.reasons || []).map((x) => <li key={x}>{reasonText(x)}</li>)}</ul>
+      {r.schedule && (
+        <div className="sched">
+          <span><b>{(r.schedule.zone || '').replace('-', ' ')}</b> · {r.schedule.role} · {r.schedule.now}</span>
+          <span>{r.schedule.window}</span>
+        </div>
+      )}
+      {r.mode === 'offline' && <div className="hint">Decided in offline fail-safe mode</div>}
       {r.challenge && (
         <div className="hint">Challenge {r.challenge.passed ? 'completed' : 'not completed'}: {(r.challenge_list || []).map((c) => CHALLENGE_TEXT[c]).join(', then ')}</div>
       )}

@@ -171,3 +171,20 @@ body, .card, .btn, select, input, .seg, .seg button, .theme { transition: backgr
 .modal { position: fixed; inset: 0; background: rgba(10, 10, 9, .55); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 16px; z-index: 50; }
 .modal-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); width: min(560px, 100%); max-height: 92vh; overflow: auto; padding: 16px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+
+/* ---------- banners, schedule, demo controls ---------- */
+.banner { border-radius: 10px; padding: 12px 16px; margin: 0 0 16px; font-size: 14px; border: 1px solid var(--line); }
+.banner.warn { background: var(--verify-bg); border-color: var(--verify); color: var(--ink); }
+.banner.bad { background: var(--deny-bg); border-color: var(--deny); color: var(--ink); }
+.banner.ok { background: var(--allow-bg); border-color: var(--allow); color: var(--ink); }
+.dot.warn { background: var(--verify); box-shadow: 0 0 0 3px var(--verify-bg); }
+.dot.bad { background: var(--deny); box-shadow: 0 0 0 3px var(--deny-bg); }
+.clock { margin-left: 10px; padding-left: 10px; border-left: 1px solid var(--line); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.clock.demo { color: var(--verify); font-weight: 600; }
+.sched { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.demo { margin-top: 20px; padding: 16px 20px; }
+.demo-row { display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; }
+.demo-row .field { max-width: 320px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; padding-bottom: 10px; }
+.switch input { width: 18px; height: 18px; min-width: 0; accent-color: var(--ink); }
+.demo .hint { padding-bottom: 10px; }

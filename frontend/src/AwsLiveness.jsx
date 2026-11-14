@@ -7,7 +7,7 @@ import '@aws-amplify/ui-react/styles.css';
 const post = (url, body) =>
   fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export default function AwsLiveness({ claimed, theme, onDone, onCancel }) {
+export default function AwsLiveness({ claimed, zone, theme, onDone, onCancel }) {
   const [cfg, setCfg] = useState(null);
   const [sid, setSid] = useState(null);
   const [err, setErr] = useState(null);
@@ -21,7 +21,7 @@ export default function AwsLiveness({ claimed, theme, onDone, onCancel }) {
         if (!cr.ok) throw new Error('AWS liveness is not configured');
         const c = await cr.json();
         Amplify.configure({ Auth: { Cognito: { identityPoolId: c.identity_pool_id, allowGuestAccess: true } } });
-        const r = await post('/api/liveness/session', { claimed_id: claimed || null });
+        const r = await post('/api/liveness/session', { claimed_id: claimed || null, zone });
         if (!r.ok) throw new Error((await r.json()).detail || 'Could not start AWS liveness');
         const s = await r.json();
         if (alive) { setCfg(c); setSid(s.session_id); }
