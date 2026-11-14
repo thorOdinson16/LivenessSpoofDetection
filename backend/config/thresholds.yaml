@@ -1,0 +1,44 @@
+# All decision thresholds live here. Values marked CALIBRATE are re-fitted by eval/calibrate.py.
+deadline_s: 1.8            # hard server cutoff for a decision
+min_frames: 6
+max_frames: 24
+frame_max_side: 960        # frames are downscaled to this before processing
+max_ts_window_s: 3.0       # burst must span less than this
+
+quality:
+  min_face_frac: 0.12      # face bbox height / frame height
+  max_face_frac: 0.85
+  min_blur: 40.0           # Laplacian variance of face crop
+  min_brightness: 50
+  max_brightness: 215
+  max_yaw: 0.45            # |nose offset| / inter-ocular distance
+  min_good_frames: 4
+
+liveness:                  # CALIBRATE
+  antispoof_spoof_deny: 0.80     # mean spoof prob above this => hard DENY
+  device_hard: 0.85
+  planar_hard: 0.90
+  live_hi: 0.70
+  live_lo: 0.35
+  weights: {antispoof: 3.0, device: 1.2, planar: 1.5, moire: 1.0, motion: 1.2}
+  bias: 0.0
+  veto_below: 0.20        # any single check this negative blocks ALLOW
+  min_rot: 0.008          # min yaw wobble (x inter-ocular distance); flat slides have ~0
+  min_move: 0.004         # min nose micro-movement (x inter-ocular distance) as evidence of life
+  frozen_diff: 0.05       # mean abs pixel diff between consecutive frames below this => injected/frozen
+
+identity:                  # CALIBRATE (cosine similarity, ArcFace)
+  id_hi: 0.45
+  id_lo: 0.30
+  margin: 0.05             # 1:N gap between best and second-best person
+  consistency_min: 0.60    # min similarity between frame embeddings
+
+stepup:
+  max_attempts: 3
+  lockout_s: 60
+  challenge_timeout_s: 8
+
+aws:
+  enabled: true
+  liveness_min: 90.0     # Rekognition Face Liveness confidence (0-100) needed to pass
+  min_similarity: 0.80    # Rekognition similarity (0-1) required to agree with the local match
