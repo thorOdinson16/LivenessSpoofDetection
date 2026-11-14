@@ -1,0 +1,89 @@
+"""Fusion + fail-safe decision logic (see SYSTEM_DESIGN.md section 4)."""
+import numpy as np
+
+ALLOW, VERIFY, DENY = "ALLOW", "REQUEST_VERIFICATION", "DENY"
+
+
+def fuse_liveness(signals: dict, cfg: dict):
+    w = cfg["liveness"]["weights"]
+    z = float(cfg["liveness"]["bias"])
+    used, missing = [], []
+    for name, wt in w.items():
+        s = signals.get(name)
+        if s is None or s.score is None:
+            missing.append(name)
+            continue                      # neutral contribution
+        z += wt * (s.score - 0.5) * 2.0
+        used.append(name)
+    return float(1 / (1 + np.exp(-z))), used, missing
+
+
+def decide(signals: dict, ident: dict | None, quality_ok: bool, quality_reasons: list, cfg: dict) -> dict:
+    lc, ic = cfg["liveness"], cfg["identity"]
+    reasons: list[str] = []
+    live, used, missing = fuse_liveness(signals, cfg)
+
+    if not quality_ok:
+        return dict(outcome=VERIFY, reasons=["quality:" + r for r in quality_reasons] or ["quality"],
+                    live=live, signals_missing=missing, action="recapture")
+
+    # hard spoof flags -> DENY
+    a = signals.get("antispoof")
+    if a and a.score is not None and (1 - a.score) > lc["antispoof_spoof_deny"]:
+        reasons.append("antispoof_model")
+    d = signals.get("device")
+    if d and d.hard_spoof > lc["device_hard"]:
+        reasons.append(f"device_in_view:{d.detail.get('class')}")
+    p = signals.get("planar")
+    if p and p.hard_spoof > lc["planar_hard"]:   # disabled (hard_spoof=0) until calibrated
+        reasons.append("flat_surface_motion")
+    if reasons:
+        return dict(outcome=DENY, reasons=["spoof:" + r for r in reasons], live=live, signals_missing=missing)
+
+    # identity
+    iscore, ireason, iband = 0.0, None, "ok"
+    if ident is None or ident.get("error"):
+        ireason = f"identity:{(ident or {}).get('error', 'not_run')}"
+        iband = "fail"
+    else:
+        iscore = ident["best"]
+        if ident["consistency"] < ic["consistency_min"]:
+            ireason, iband = "identity:inconsistent_faces", "fail"
+        elif iscore < ic["id_lo"]:
+            ireason, iband = "identity:no_match", "fail"
+        elif iscore < ic["id_hi"]:
+            ireason, iband = "identity:low_confidence", "mid"
+        elif ident["mode"] == "1:N" and (iscore - ident["second"]) < ic["margin"] and ident["second"] > ic["id_lo"]:
+            ireason, iband = "identity:ambiguous", "mid"
+
+    # second opinion (AWS Rekognition): if it is available and clearly disagrees, do not auto-allow
+    aws = (ident or {}).get("aws") or {}
+    if iband == "ok" and aws and not aws.get("error") and aws.get("person_indexed"):
+        if aws.get("person_id") != ident.get("best_id") or aws.get("similarity", 0) < cfg.get("aws", {}).get("min_similarity", 0.80):
+            ireason, iband = "identity:providers_disagree", "mid"
+
+    if live <= lc["live_lo"]:
+        return dict(outcome=DENY, reasons=["spoof:low_liveness"], live=live, signals_missing=missing)
+    if iband == "fail":
+        return dict(outcome=DENY, reasons=[ireason], live=live, signals_missing=missing)
+
+    # ALLOW needs positive evidence of life and no clearly negative signal (anti single-signal-dominance)
+    veto = [n for n in ("antispoof", "device", "moire") if signals.get(n) and signals[n].score is not None
+            and signals[n].score < lc["veto_below"]]
+    mo = signals.get("motion")
+    alive = bool(mo and mo.score is not None and (mo.detail.get("blinks", 0) >= 1 or (
+        mo.detail.get("move", 0) >= lc["min_move"] and mo.detail.get("rot", 0) >= lc["min_rot"])))
+    if live >= lc["live_hi"] and iband == "ok" and alive and not veto:
+        outcome, reasons = ALLOW, ["live_and_identity_match"]
+    else:
+        outcome = VERIFY
+        reasons = ([ireason] if ireason else []) + (["liveness:low_confidence"] if live < lc["live_hi"] else [])
+        if not alive:
+            reasons.append("liveness:no_motion_evidence")
+        reasons += ["liveness:veto_" + v for v in veto]
+
+    # fail-safe: an unavailable check can never yield ALLOW
+    if outcome == ALLOW and missing:
+        outcome, reasons = VERIFY, ["check_unavailable:" + ",".join(missing)]
+    return dict(outcome=outcome, reasons=reasons, live=live, signals_missing=missing,
+                action="stepup" if outcome == VERIFY else None)
