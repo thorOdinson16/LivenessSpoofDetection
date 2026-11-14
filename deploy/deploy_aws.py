@@ -169,7 +169,7 @@ def update():
     ssm = boto3.client("ssm", region_name=R)
     cmds = [
         "cd /opt/hid && /opt/hid/venv/bin/python -c \"import boto3;boto3.client('s3',region_name='%s').download_file('%s','bundle.tar.gz','bundle.tar.gz')\"" % (R, s["bucket"]),
-        "rm -rf backend/static backend/app && tar xzf bundle.tar.gz backend/static backend/app backend/config/thresholds.yaml backend/requirements-prod.txt",
+        "rm -rf backend/static backend/app backend/results && tar xzf bundle.tar.gz backend/static backend/app backend/results backend/config/thresholds.yaml backend/requirements-prod.txt || true",
         "/opt/hid/venv/bin/pip install -q -r backend/requirements-prod.txt 2>&1 | tail -1",
         "systemctl restart hid.service", "sleep 3", "systemctl is-active hid.service"]
     cid = ssm.send_command(InstanceIds=[s["instance_id"]], DocumentName="AWS-RunShellScript", Parameters={"commands": cmds}, TimeoutSeconds=600)["Command"]["CommandId"]
