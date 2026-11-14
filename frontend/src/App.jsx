@@ -27,6 +27,8 @@ const REASON_TEXT = {
   'identity:ambiguous': 'Identity could not be told apart clearly',
   'identity:no_match': 'Face does not match',
   'identity:inconsistent_faces': 'Face changed during capture',
+  'session:slow_capture': 'Capture was too slow: please try again',
+  'session:bad_timestamps': 'Invalid capture timing',
   'spoof:frozen_or_injected_frames': 'Frozen or injected video',
   'spoof:flat_surface_motion': 'Flat surface detected (photo or screen)',
   'spoof:antispoof_model': 'Anti-spoof model flagged a presentation attack',
@@ -87,9 +89,11 @@ export default function App() {
 
   const grab = async () => {
     const v = videoRef.current, c = canvasRef.current;
-    c.width = v.videoWidth || 640; c.height = v.videoHeight || 480;
+    const sw = v.videoWidth || 640, sh = v.videoHeight || 480;
+    const k = Math.min(1, 640 / sw);                       // cap at 640 px wide: faster encode and upload
+    c.width = Math.round(sw * k); c.height = Math.round(sh * k);
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.8));
+    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.75));
     return frameBuffer(performance.now() / 1000, blob);
   };
 

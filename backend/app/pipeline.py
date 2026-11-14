@@ -74,8 +74,10 @@ class Pipeline:
         if len(frames) < cfg["min_frames"] or len(frames) > cfg["max_frames"]:
             return dict(outcome=fusion.DENY, reasons=["session:bad_frame_count"], decision_ms=0.0)
         ts = [f.ts for f in frames]
-        if any(b <= a for a, b in zip(ts, ts[1:])) or (ts[-1] - ts[0]) > cfg["max_ts_window_s"]:
+        if any(b <= a for a, b in zip(ts, ts[1:])):          # time going backwards = tampering
             return dict(outcome=fusion.DENY, reasons=["session:bad_timestamps"], decision_ms=0.0)
+        if (ts[-1] - ts[0]) > cfg["max_ts_window_s"]:        # slow device/network is not an attack: retry
+            return dict(outcome=fusion.VERIFY, reasons=["session:slow_capture"], action="recapture", decision_ms=0.0)
 
         if not analysed:
             for f in frames:

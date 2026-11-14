@@ -3,7 +3,7 @@ deadline_s: 1.8            # hard server cutoff for a decision
 min_frames: 6
 max_frames: 24
 frame_max_side: 960        # frames are downscaled to this before processing
-max_ts_window_s: 3.0       # burst must span less than this
+max_ts_window_s: 4.0       # burst must span less than this
 
 quality:
   min_face_frac: 0.12      # face bbox height / frame height
