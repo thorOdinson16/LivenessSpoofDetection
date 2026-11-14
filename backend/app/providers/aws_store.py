@@ -21,7 +21,7 @@ AUDIT_TABLE = os.environ.get("HID_AUDIT_TABLE", "hid-audit")
 class AwsStore:
     def __init__(self, region: str | None = None):
         region = region or os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
-        cfg = Config(connect_timeout=1.5, read_timeout=2.0, retries={"max_attempts": 2})
+        cfg = Config(connect_timeout=1.5, read_timeout=2.0, retries={"max_attempts": 1})
         self.ddb = boto3.client("dynamodb", region_name=region, config=cfg)
         self.available = False
         try:
@@ -44,11 +44,14 @@ class AwsStore:
         self.ddb.get_waiter("table_exists").wait(TableName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
 
     # ---- gallery ----
-    def save_person(self, pid: str, name: str, templates: list, email: str | None = None):
+    def save_person(self, pid: str, name: str, templates: list, email: str | None = None,
+                    role: str | None = None, policy: dict | None = None):
         self._bg(lambda: self.ddb.put_item(TableName=GALLERY_TABLE, Item={
             "person_id": {"S": pid}, "name": {"S": name},
             "templates": {"S": json.dumps([t.tolist() for t in templates])},
-            "updated": {"N": str(int(time.time()))}, **({"email": {"S": email}} if email else {})}))
+            "updated": {"N": str(int(time.time()))}, **({"email": {"S": email}} if email else {}),
+            **({"role": {"S": role}} if role else {}),
+            **({"policy": {"S": json.dumps(policy)}} if policy else {})}))
 
     def delete_person(self, pid: str):
         self._bg(lambda: self.ddb.delete_item(TableName=GALLERY_TABLE, Key={"person_id": {"S": pid}}))
@@ -61,7 +64,8 @@ class AwsStore:
             while True:
                 r = self.ddb.scan(TableName=GALLERY_TABLE, **kw)
                 for it in r["Items"]:
-                    out[it["person_id"]["S"]] = {"name": it["name"]["S"], "email": it.get("email", {}).get("S"), "templates": json.loads(it["templates"]["S"])}
+                    out[it["person_id"]["S"]] = {"name": it["name"]["S"], "email": it.get("email", {}).get("S"), "role": it.get("role", {}).get("S"),
+                                                  "policy": json.loads(it["policy"]["S"]) if "policy" in it else None, "templates": json.loads(it["templates"]["S"])}
                 if "LastEvaluatedKey" not in r:
                     break
                 kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
@@ -70,13 +74,32 @@ class AwsStore:
         return out
 
     # ---- audit ----
-    def audit(self, rec: dict):
+    def put_audit(self, rec: dict) -> bool:
+        """Synchronous, idempotent (keyed by the record id). Returns False if central is unreachable."""
+        if not self.available:
+            return False
         item = {"subject": {"S": str(rec.get("subject", "-"))},
-                "ts_id": {"S": f"{rec['ts']:.3f}#{uuid.uuid4().hex[:6]}"},
+                "ts_id": {"S": f"{rec['ts']:.3f}#{rec['id']}"},
                 "kind": {"S": rec["kind"]},
                 "outcome": {"S": str(rec.get("outcome"))},
+                "offline": {"BOOL": bool(rec.get("offline"))},
                 "record": {"S": json.dumps(rec, default=float)}}
-        self._bg(lambda: self.ddb.put_item(TableName=AUDIT_TABLE, Item=item))
+        try:
+            self.ddb.put_item(TableName=AUDIT_TABLE, Item=item)
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("audit write failed: %s", getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__))
+            return False
+
+    def ping(self) -> bool:
+        """Cheap reachability probe for the connectivity monitor."""
+        if not self.available:
+            return False
+        try:
+            self.ddb.describe_table(TableName=GALLERY_TABLE)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _bg(self, fn):
         if not self.available:
