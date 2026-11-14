@@ -1,0 +1,2 @@
+# Install alongside backend/requirements.txt in the existing environment.
+scikit-learn==1.7.2

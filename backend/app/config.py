@@ -1,4 +1,6 @@
 from pathlib import Path
+import logging
+import os
 import yaml
 
 from dotenv import load_dotenv
@@ -25,4 +27,17 @@ def load_thresholds(path: Path | None = None) -> dict:
                 cfg[k].update(v)
             else:
                 cfg[k] = v
+    model_path = os.environ.get("HID_FUSION_MODEL") if path is None else None
+    if model_path:
+        from .learned_fusion import extractor_fingerprint, load_model
+        try:
+            cfg["_learned_model"] = load_model(model_path)
+            if calib.exists() or cfg["_learned_model"].get("extractor_fingerprint") != extractor_fingerprint():
+                raise ValueError("Trained fusion does not match the installed extractor/configuration")
+            cfg["liveness"]["live_hi"] = cfg["_learned_model"]["live_hi"]
+            cfg["liveness"]["live_lo"] = cfg["_learned_model"]["live_lo"]
+        except Exception:
+            # Explicit activation with a broken artifact must NEVER silently fail open.
+            cfg["_learned_error"] = True
+            logging.getLogger("hid.config").error("Requested trained fusion model is invalid; automatic ALLOW disabled")
     return cfg

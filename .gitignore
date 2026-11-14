@@ -19,3 +19,8 @@ frontend/dist/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Consented temporary recordings, derived features and experiment artifacts
+eval/data/
+eval/artifacts/
+backend/config/trained_fusion.json

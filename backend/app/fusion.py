@@ -5,6 +5,15 @@ ALLOW, VERIFY, DENY = "ALLOW", "REQUEST_VERIFICATION", "DENY"
 
 
 def fuse_liveness(signals: dict, cfg: dict):
+    if cfg.get("_learned_error"):
+        return 0.5, [], ["trained_fusion"]
+    if cfg.get("_learned_model") is not None:
+        from .learned_fusion import SIGNALS, predict
+        missing = [n for n in SIGNALS if signals.get(n) is None or signals[n].score is None]
+        try:
+            return predict(cfg["_learned_model"], signals), [n for n in SIGNALS if n not in missing], missing
+        except Exception:
+            return 0.5, [], list(set(missing + ["trained_fusion"]))
     w = cfg["liveness"]["weights"]
     z = float(cfg["liveness"]["bias"])
     used, missing = [], []
