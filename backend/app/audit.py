@@ -1,9 +1,12 @@
-"""Audit trail: local append-only journal + durable central copy with an offline outbox.
+"""Audit trail: tamper-evident local journal + durable central copy with an offline outbox.
 
 Records hold decision METADATA only (outcome, reasons, scores, timings): never images or face templates.
-While central is unreachable, records are queued in `outbox.jsonl` and pushed automatically on reconnect.
-Each record has a unique id, and the central write is keyed by it, so retries never create duplicates.
+Each record commits to the previous one (SHA-256 hash chain), so an edited record fails its hash and a removed
+one leaves a gap. While central is unreachable, records are queued in `outbox.jsonl` and pushed automatically on
+reconnect; each record has a unique id used as the central write key, so retries never create duplicates.
+(The hash-chain idea is adapted from a teammate's kiosk implementation.)
 """
+import hashlib
 import json
 import threading
 import time
@@ -13,6 +16,12 @@ from .config import DATA_DIR
 
 KEEP = ("outcome", "reasons", "live", "decision_ms", "server_total_ms", "signals", "identity", "challenge",
         "timings", "schedule", "mode")
+GENESIS = "0" * 64
+
+
+def record_hash(rec: dict) -> str:
+    body = json.dumps({k: v for k, v in rec.items() if k != "hash"}, sort_keys=True, separators=(",", ":"), default=float)
+    return hashlib.sha256(body.encode()).hexdigest()
 
 
 class AuditLog:
@@ -26,10 +35,25 @@ class AuditLog:
         self.outbox: list[dict] = []
         self.last_flush: float | None = None
         self.last_flush_count = 0
+        self.seq, self.last_hash = self._recover()
         if self.outbox_path.exists():
             for line in self.outbox_path.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     self.outbox.append(json.loads(line))
+
+    def _recover(self):
+        """Continue the existing chain after a restart."""
+        seq, last = 0, GENESIS
+        if self.path.exists():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if "hash" in r:
+                        seq, last = int(r.get("seq", seq + 1)), r["hash"]
+        return seq, last
 
     @property
     def pending(self) -> int:
@@ -40,6 +64,10 @@ class AuditLog:
         rec = {"id": uuid.uuid4().hex, "ts": time.time(), "kind": kind, "subject": subject, "offline": offline,
                **{k: payload.get(k) for k in KEEP}}
         with self._lock:
+            self.seq += 1
+            rec["seq"], rec["prev_hash"] = self.seq, self.last_hash
+            rec["hash"] = record_hash(rec)
+            self.last_hash = rec["hash"]
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, default=float) + "\n")
         if not self.store:
@@ -48,6 +76,31 @@ class AuditLog:
             self._enqueue(rec)
         else:
             threading.Thread(target=self._push_or_queue, args=(rec,), daemon=True).start()
+
+    def verify_chain(self) -> dict:
+        """Recompute the whole chain. Edited record => hash mismatch; removed record => gap."""
+        with self._lock:
+            lines = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
+        prev, n, legacy, bad, gaps = GENESIS, 0, 0, 0, 0
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                bad += 1
+                continue
+            if "hash" not in r:
+                legacy += 1                      # written before the chain existed
+                continue
+            n += 1
+            if r["hash"] != record_hash(r):
+                bad += 1
+            if r.get("prev_hash") != prev:
+                gaps += 1
+            prev = r["hash"]
+        return {"records": n, "legacy_unchained": legacy, "tampered": bad, "gaps": gaps,
+                "intact": bad == 0 and gaps == 0, "head": prev[:12]}
 
     def _push_or_queue(self, rec):
         if not self.store.put_audit(rec):

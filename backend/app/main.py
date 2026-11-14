@@ -1,13 +1,15 @@
 import asyncio
 import json
 import logging
+import os
+import re
 import secrets
 import struct
 import threading
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -24,6 +26,29 @@ log = logging.getLogger("hid.api")
 
 state: dict = {}
 SESSION_TTL = 30.0
+
+# Admin endpoints (enrol, delete, policy edits, demo controls) need HID_ADMIN_CODE when it is set.
+ADMIN_CODE = os.environ.get("HID_ADMIN_CODE", "")
+admin_guard = stepup.AttemptGuard(5, 60)          # 5 wrong codes => 60 s lockout
+ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+
+
+def admin_ok(code: str | None) -> bool:
+    if not ADMIN_CODE:
+        return True                                # no code configured: open (local development)
+    if admin_guard.locked("admin") > 0:
+        raise HTTPException(429, "admin locked after too many wrong codes")
+    ok = bool(code) and secrets.compare_digest(code.encode(), ADMIN_CODE.encode())
+    if ok:
+        admin_guard.reset("admin")
+    else:
+        admin_guard.fail("admin")
+    return ok
+
+
+def require_admin(x_admin_code: str | None = Header(None)):
+    if not admin_ok(x_admin_code):
+        raise HTTPException(401, "admin code required")
 
 
 @asynccontextmanager
@@ -90,6 +115,8 @@ def health():
         "enrolled": len(p.gallery.people) if p else 0,
         "aws_rekognition": bool(p and p.aws and p.aws.available),
         "aws_dynamodb": bool(p and p.store and p.store.available),
+        "fusion_model": ("invalid" if p and p.cfg.get("_learned_error") else
+                         "trained" if p and p.cfg.get("_learned_model") is not None else "baseline"),
     }
 
 
@@ -141,6 +168,19 @@ async def ws_enroll(ws: WebSocket):
                     if state["net"].offline:
                         await ws.send_json({"t": "enrolled", "ok": False, "reason": "offline: enrolment needs the central server"})
                         return
+                    if not admin_ok(d.get("code")):
+                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "admin code required"})
+                        return
+                    pid, name = (d.get("person_id") or "").strip(), (d.get("name") or "").strip()
+                    if not ID_RE.match(pid) or not (1 <= len(name) <= 80):
+                        await ws.send_json({"t": "enrolled", "ok": False,
+                                            "reason": "ID must be 1-40 letters, digits, . _ - and a name is required"})
+                        return
+                    if pid in pipe.gallery.people:
+                        await ws.send_json({"t": "enrolled", "ok": False,
+                                            "reason": f"ID '{pid}' is already enrolled. Delete it first or pick another ID."})
+                        return
+                    d["person_id"], d["name"] = pid, name
                     role = d.get("role") if d.get("role") in pipe.cfg["policy"]["roles"] else None
                     good = [f for f in frames if f.good]
                     if len(good) < 3:
@@ -149,7 +189,18 @@ async def ws_enroll(ws: WebSocket):
                         return
                     best = sorted(good, key=lambda f: -f.quality["blur"])[:8]
                     embs = await loop.run_in_executor(pipe.pool, lambda: [pipe.engine.embed(f) for f in best])
-                    pipe.gallery.enroll(d["person_id"], d["name"], [e for e in embs if e is not None], (d.get("email") or "").strip() or None, role)
+                    embs = [e for e in embs if e is not None]
+                    if len(embs) < 3:
+                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "could not read the face clearly: try again"})
+                        return
+                    if pipe.gallery.people:                 # the same face must not be enrolled under a second ID
+                        m = pipe.gallery.match(embs, None)
+                        if m.get("best_id") and m["best"] >= pipe.cfg["identity"]["id_hi"]:
+                            who = pipe.gallery.people[m["best_id"]]["name"]
+                            await ws.send_json({"t": "enrolled", "ok": False,
+                                                "reason": f"This face is already enrolled as {who} ({m['best_id']})."})
+                            return
+                    pipe.gallery.enroll(d["person_id"], d["name"], embs, (d.get("email") or "").strip() or None, role)
                     aws_n = 0
                     if pipe.aws and pipe.aws.available:
                         aws_n = await loop.run_in_executor(pipe.pool, pipe.aws.enroll, d["person_id"],
@@ -173,12 +224,17 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
     sess["used"] = True                      # nonce is single use
     pipe: Pipeline = state["pipe"]
     loop = asyncio.get_running_loop()
-    pending, t_first = [], None
+    pending, t_first, aws_fut = [], None, None
     try:
         while True:
             msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":
                 return
+            if aws_fut is None and pipe.aws and pipe.aws.available and not state["net"].offline:
+                for pf in pending:      # start the Rekognition lookup on the first good frame: its latency overlaps the capture
+                    if pf.done() and not pf.cancelled() and pf.exception() is None and pf.result().good:
+                        aws_fut = pipe.pool.submit(pipe.aws.search, pf.result().image)
+                        break
             if msg.get("bytes"):
                 b = msg["bytes"]
                 if len(b) < 100 or len(b) > 2_000_000:
@@ -191,7 +247,7 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
                 t_end = time.perf_counter()
                 frames = list(await asyncio.gather(*pending))
                 out = await loop.run_in_executor(
-                    pipe.pool, lambda: pipe.decide(frames, sess["claimed_id"], analysed=True))
+                    pipe.pool, lambda: pipe.decide(frames, sess["claimed_id"], analysed=True, aws_future=aws_fut))
                 out = finalize(out, sess, frames)
                 out["server_after_last_frame_ms"] = (time.perf_counter() - t_end) * 1000
                 out["server_total_ms"] = (time.perf_counter() - (t_first or t_end)) * 1000
@@ -240,6 +296,8 @@ def policy_gate(out: dict, person_id: str | None, zone: str | None, extra_ok: bo
     out["schedule"] = v.public()
     if v.status in policy.DENY:
         out.update(outcome=fusion.DENY, reasons=["schedule:" + v.reason])
+    elif v.status == "high_security" and offline:        # no central cross-checks: the riskiest doors stay closed
+        out.update(outcome=fusion.DENY, reasons=["schedule:high-security doors are closed while offline"])
     elif v.status != "permit":                    # grace / exception / unknown => needs extra proof
         if extra_ok:
             out["reasons"] = list(out.get("reasons", [])) + ["schedule_exception_verified"]
@@ -324,7 +382,7 @@ def people():
             for k, v in state["pipe"].gallery.people.items()]
 
 
-@app.delete("/api/people/{person_id}")
+@app.delete("/api/people/{person_id}", dependencies=[Depends(require_admin)])
 def delete_person(person_id: str):
     if state["net"].offline:
         raise HTTPException(503, "offline: needs the central server")
@@ -343,8 +401,19 @@ def policy_info():
     pol = state["pipe"].cfg["policy"]
     roles = {k: {"windows": policy.describe(v.get("windows", [])), "zones": v.get("zones", []),
                  "exception": bool(v.get("exception"))} for k, v in pol["roles"].items()}
-    return {"zones": pol["zones"], "default_zone": pol["default_zone"], "default_role": pol["default_role"],
+    return {"zones": pol["zones"], "high_security_zones": pol.get("high_security_zones", policy.HIGH_DEFAULT),
+            "default_zone": pol["default_zone"], "default_role": pol["default_role"],
             "grace_minutes": pol["grace_minutes"], "roles": roles}
+
+
+@app.post("/api/admin/check", dependencies=[Depends(require_admin)])
+def admin_check():
+    return {"ok": True}
+
+
+@app.get("/api/audit/verify")
+def audit_verify():
+    return {**state["audit"].verify_chain(), "pending_sync": state["audit"].pending}
 
 
 @app.get("/api/status")
@@ -360,6 +429,7 @@ def status():
         "cache_age_h": None if last is None else round((time.time() - last) / 3600, 2),
         "clock": {"now": now.strftime("%a %d %b %H:%M"), "demo": state.get("clock_offset") is not None},
         "demo_controls": bool(pipe.cfg["policy"].get("allow_demo_clock")),
+        "admin_protected": bool(ADMIN_CODE),
     }
 
 
@@ -367,7 +437,7 @@ class OfflineReq(BaseModel):
     simulate: bool
 
 
-@app.post("/api/offline")
+@app.post("/api/offline", dependencies=[Depends(require_admin)])
 def set_offline(r: OfflineReq):
     if not state["pipe"].cfg["policy"].get("allow_demo_clock"):
         raise HTTPException(403, "demo controls disabled")
@@ -386,7 +456,7 @@ def _next(base: dt.datetime, weekday: int, hh: int, mm: int) -> dt.datetime:
     return t if t > base else t + dt.timedelta(days=7)
 
 
-@app.post("/api/demo/clock")
+@app.post("/api/demo/clock", dependencies=[Depends(require_admin)])
 def demo_clock(r: ClockReq):
     cfg = state["pipe"].cfg
     if not cfg["policy"].get("allow_demo_clock"):
@@ -414,7 +484,7 @@ class PolicyReq(BaseModel):
     valid_to: str | None = None
 
 
-@app.put("/api/people/{person_id}/policy")
+@app.put("/api/people/{person_id}/policy", dependencies=[Depends(require_admin)])
 def set_person_policy(person_id: str, r: PolicyReq):
     pipe: Pipeline = state["pipe"]
     if state["net"].offline:

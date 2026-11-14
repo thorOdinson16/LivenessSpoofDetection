@@ -6,8 +6,14 @@ import sys
 import time
 import urllib.request
 
+import os
+from pathlib import Path
+
 import cv2
 import websockets
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "localhost:8077"
 TLS = not BASE.startswith("localhost")
@@ -34,7 +40,7 @@ async def send_burst(ws, frames, fps=15):
 async def enroll(pid="p1"):
     async with websockets.connect(f"{WS}://{BASE}/ws/enroll") as ws:
         await send_burst(ws, [IMG] * 8)
-        await ws.send(json.dumps({"t": "end", "person_id": pid, "name": "Test"}))
+        await ws.send(json.dumps({"t": "end", "person_id": pid, "name": "Test", "code": os.environ.get("HID_ADMIN_CODE", "")}))
         print("enroll:", await ws.recv())
 
 

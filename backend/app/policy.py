@@ -6,6 +6,7 @@ Status meanings (see apply_policy in main.py):
   exception    role that always needs extra proof (visitor)      -> STEP-UP verification
   unknown      policy data missing or unreadable                 -> STEP-UP (never ALLOW on its own)
   outside      outside hours, campus closed, or access expired   -> DENY
+  high_security in-schedule but a high-security door            -> STEP-UP always (closed while offline)
   zone_denied  this role may not use this door                   -> DENY
 
 The clock is the SERVER's (never the kiosk's), in a fixed UTC offset so no tz database is needed.
@@ -16,7 +17,8 @@ import datetime as dt
 from dataclasses import dataclass, field
 
 DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-STEPUP = {"grace", "exception", "unknown"}
+STEPUP = {"grace", "exception", "unknown", "high_security"}
+HIGH_DEFAULT = ["lab", "server-room"]
 DENY = {"outside", "zone_denied"}
 
 
@@ -109,6 +111,8 @@ def evaluate(person: dict | None, zone: str | None, now: dt.datetime, cfg: dict)
                 continue
             start, end = _mins(w["start"]), _mins(w["end"])
             if start <= minute <= end:
+                if zone in pol.get("high_security_zones", HIGH_DEFAULT):
+                    return v("high_security", "high-security door: extra verification required")
                 return v("permit", "inside permitted hours")
             gap = start - minute if minute < start else minute - end
             best_gap = gap if best_gap is None else min(best_gap, gap)
