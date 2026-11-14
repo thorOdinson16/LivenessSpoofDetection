@@ -38,6 +38,7 @@ const REASON_TEXT = {
   stepup_challenge_passed: 'Challenge passed',
   live_and_identity_match: 'Live person, identity matches',
 };
+REASON_TEXT['stepup_challenge_passed'] = 'Challenge passed';
 REASON_TEXT['schedule_exception_verified'] = 'Extra verification passed for this schedule exception';
 REASON_TEXT['offline:challenge_required'] = 'Offline mode: an active challenge is required before entry';
 REASON_TEXT['offline:cache_stale'] = 'Offline data is too old to trust: access denied';
@@ -75,6 +76,11 @@ export default function App() {
   const [pol, setPol] = useState(null);
   const [net, setNet] = useState(null);
   const [linkLost, setLinkLost] = useState(false);
+  const [adminCode, setAdminCode] = useState(() => { try { return sessionStorage.getItem('hid-admin') || ''; } catch { return ''; } });
+  const [adminInput, setAdminInput] = useState('');
+  const [adminOk, setAdminOk] = useState(false);
+  const [adminMsg, setAdminMsg] = useState('');
+  const [chain, setChain] = useState(null);
   const [lvOpen, setLvOpen] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpInfo, setOtpInfo] = useState(null);
@@ -120,15 +126,34 @@ export default function App() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
+  useEffect(() => {
+    if (net && !net.admin_protected) setAdminOk(true);
+    else if (net && adminCode && !adminOk) unlock(adminCode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [net?.admin_protected]);
+
   const refreshStatus = () => fetch('/api/status').then((r) => r.json()).then(setNet).catch(() => {});
   const setOffline = async (on) => {
-    await fetch('/api/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ simulate: on }) });
+    const r = await fetch('/api/offline', { method: 'POST', headers: adminHeaders(), body: JSON.stringify({ simulate: on }) });
+    if (r.status === 401) setAdminOk(false);
     refreshStatus();
   };
+  const adminHeaders = () => ({ 'Content-Type': 'application/json', 'X-Admin-Code': adminCode });
   const setClock = async (preset) => {
-    await fetch('/api/demo/clock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preset }) });
+    const r = await fetch('/api/demo/clock', { method: 'POST', headers: adminHeaders(), body: JSON.stringify({ preset }) });
+    if (r.status === 401) setAdminOk(false);
     refreshStatus();
   };
+  const unlock = async (code) => {
+    const r = await fetch('/api/admin/check', { method: 'POST', headers: { 'X-Admin-Code': code } });
+    if (r.ok) {
+      setAdminCode(code); setAdminOk(true); setAdminMsg('');
+      try { sessionStorage.setItem('hid-admin', code); } catch { /* ignore */ }
+    } else {
+      setAdminOk(false); setAdminMsg(r.status === 429 ? 'Too many wrong codes: wait a minute.' : 'Wrong admin code.');
+    }
+  };
+  const verifyChain = () => fetch('/api/audit/verify').then((r) => r.json()).then(setChain).catch(() => setChain(null));
 
   const grab = async () => {
     const v = videoRef.current, c = canvasRef.current;
@@ -165,7 +190,7 @@ export default function App() {
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('Connection failed')); });
       const decision = new Promise((res) => { ws.onmessage = (m) => res(JSON.parse(m.data)); });
 
-      let n = 16, interval = 66;
+      let n = 12, interval = 66;      // 0.8 s burst: keeps first-frame-to-decision under the 2 s budget
       let promptFor = (i, total) => (i < total * 0.3 ? 'Look at the camera' : 'Blink now');
       if (stepup && s.challenge) {
         n = 24; interval = 100;
@@ -193,7 +218,7 @@ export default function App() {
       const hints = ['Look straight at the camera', 'Turn slightly left', 'Look straight', 'Turn slightly right', 'Look straight'];
       await streamFrames(ws, 20, 500, (i, n) => hints[Math.floor((i / n) * hints.length)]);
       setPhase('deciding'); setPrompt('Saving…');
-      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim(), role: enrollRole }));
+      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim(), role: enrollRole, code: adminCode }));
       const r = await reply;
       if (!r.ok) throw new Error(r.reason || 'Enrolment failed');
       await loadPeople();
@@ -288,7 +313,7 @@ export default function App() {
               <div className="field" style={{ maxWidth: 170 }}>
                 <label>Door</label>
                 <select value={zone} onChange={(e) => setZone(e.target.value)} disabled={busy}>
-                  {(pol?.zones || ['main-gate']).map((z) => <option key={z} value={z}>{z.replace('-', ' ')}</option>)}
+                  {(pol?.zones || ['main-gate']).map((z) => <option key={z} value={z}>{z.replace('-', ' ')}{(pol?.high_security_zones || []).includes(z) ? ' (high security)' : ''}</option>)}
                 </select>
               </div>
               <button className="btn primary" disabled={busy || locked || !health?.ready} onClick={() => runVerify(false)}>
@@ -304,9 +329,10 @@ export default function App() {
                   {Object.keys(pol?.roles || { student: 1 }).map((r) => <option key={r} value={r}>{r}</option>)}
                 </select></div>
               <div className="field"><label>Email (for codes)</label><input type="email" value={enrollEmail} onChange={(e) => setEnrollEmail(e.target.value)} placeholder="name@example.com" /></div>
-              <button className="btn primary" disabled={busy || locked || offline || !enrollId.trim() || !enrollName.trim()} onClick={runEnroll}>{busy ? 'Working…' : 'Enrol face'}</button>
+              <button className="btn primary" disabled={busy || locked || offline || !adminOk || !enrollId.trim() || !enrollName.trim()} onClick={runEnroll}>{busy ? 'Working…' : 'Enrol face'}</button>
             </div>
           )}
+          {tab === 'enroll' && !adminOk && <p className="msg bad">Enrolment is admin-only: enter the admin code in the Admin card below.</p>}
           {error && <p className="msg bad">{error}</p>}
         </section>
 
@@ -338,7 +364,31 @@ export default function App() {
           {result?.signals && <Signals s={result.signals} />}
         </aside>
       </main>
-      {net?.demo_controls && (
+      {net && (
+        <section className="card demo">
+          <div className="cap">Admin and audit</div>
+          <div className="demo-row">
+            {net.admin_protected && !adminOk && (
+              <div className="field">
+                <label>Admin code</label>
+                <input type="password" value={adminInput} onChange={(e) => setAdminInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && unlock(adminInput)} placeholder="Enter to enrol and use demo controls" />
+              </div>
+            )}
+            {net.admin_protected && !adminOk && <button className="btn primary" onClick={() => unlock(adminInput)}>Unlock</button>}
+            {adminOk && <span className="hint">{net.admin_protected ? 'Admin unlocked' : 'Admin code not set: admin actions are open'}</span>}
+            {adminMsg && <span className="msg bad" style={{ margin: 0 }}>{adminMsg}</span>}
+            <button className="btn" onClick={verifyChain}>Verify audit log</button>
+            {chain && (
+              <span className={`hint ${chain.intact ? '' : 'warnTxt'}`}>
+                {chain.intact ? `Chain intact: ${chain.records} records` : `TAMPERING DETECTED: ${chain.tampered} edited, ${chain.gaps} missing`}
+                {chain.pending_sync > 0 ? ` · ${chain.pending_sync} not yet synced` : ''}
+              </span>
+            )}
+          </div>
+        </section>
+      )}
+      {net?.demo_controls && adminOk && (
         <section className="card demo">
           <div className="cap">Demo controls</div>
           <div className="demo-row">
