@@ -44,13 +44,13 @@ system runs on the local models alone.
 `python backend/tests/e2e_ws.py` runs spoof scenarios against a running server.
 
 ## Status
-Measured on 130 consented clips from 3 people (phone-photo and phone-video replays only; no printed photos or masks):
-phone photos 0 of 41 accepted, phone videos 3 of 55 accepted (5.5%), so replayed video is a real weakness of the
-passive one-second check. Only the pretrained anti-spoof model separates live from attack well; the heuristic checks
-barely do. A trained fusion model did worse than the hand-weighted baseline on the held-out person and stays
-inactive. The local kiosk decides in a median of 1.83 s; the cloud copy is slower because of upload time.
-Full numbers and caveats: [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) section 11 and `eval/artifacts/iso_report.md`
-(regenerate with `python eval/iso_report.py`). Thresholds are provisional.
+Measured on 130 consented clips from 3 people (phone-photo and phone-video replays only; no printed photos or masks).
+The pretrained anti-spoof model is the only check that separates live from attack well, so ALLOW now requires its score
+to reach 0.95 (set from two people): no phone replay was accepted for any of the three people (0 of 96), including the
+held-out one. The cost is friction: real people got an immediate ALLOW in 20 of 20 clips for two people but only 2 of 14
+for the third, so that threshold does not generalise well yet and needs more people. The local kiosk decides in a median
+of 1.83 s; the cloud copy is slower because of upload time. Details and caveats: [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md)
+section 11 and `eval/artifacts/iso_report.md` (regenerate with `python eval/iso_report.py`). Thresholds are provisional.
 
 ## Custom liveness fusion experiment
 A consented-recording workflow (recorder, feature extraction, train/validate/test split, held-out evaluation) and an

@@ -348,3 +348,33 @@ ID, an admin access code on enrol/delete/policy/demo endpoints (`HID_ADMIN_CODE`
 need extra verification and are closed while offline, and the APCER/BPCER/ACER result layout with per-check AUC.
 Not adopted for lack of time: TOTP authenticator codes for offline step-up, occlusion detection, the separate admin
 console, in-browser face tracking.
+
+### 11.6 Anti-spoof gate (v2) and the teammate's liveness checks (evidence-driven consolidation)
+**Teammate's checks, tested before porting** (`eval/candidate_signals.py`, train and validation people only, so the held-out
+person was never used to choose): their optical-flow flat-surface test was inconclusive on 53 of 66 clips (one-second bursts
+contain little head motion); on the 13 clips where it could judge it scored AUC 0.80, too few to trust. Their screen-pattern
+check was *inverted* on our data (AUC 0.04-0.46: live faces have more high-frequency energy than blurrier phone re-captures),
+and their glare check scored 0.50-0.60. None was adopted as a decision signal; the code stays in
+`backend/app/signals/flow_flatness.py` and `screen_glare.py` as inactive modules.
+
+**Why replayed video got through (found in the same analysis):** on train and validation people the anti-spoof model scored
+every live clip at 0.991 or higher and every attack at 0.782 or lower, a wide gap, yet two phone videos scoring 0.27 and 0.31
+were ALLOWed. The fusion added five votes, and the other four are near-constant and lean "live" (phone finder reports 1.0
+when it sees nothing, our screen-pattern check outputs 0.90 for everything, a video contains real blinks), so they outvoted
+the one signal that works.
+
+**Fix:** ALLOW now requires the anti-spoof score to be at least 0.95 (`liveness.antispoof_allow_min`), the log-odds midpoint of
+that gap. The rule was fixed from p01 and p02 before p03 was evaluated. Anything between the hard-deny level and 0.95 goes to
+step-up. (The earlier baseline numbers are kept in `eval/artifacts/iso_report_v1_baseline.md`.)
+
+| Phone replays accepted (ALLOW) | v1 baseline | v2 gate |
+|---|---|---|
+| Held-out person p03: photo / video | 0 of 12 / 1 of 12 | 0 of 12 / 0 of 12 |
+| All three people: photo / video | 0 of 41 / 3 of 55 | 0 of 41 / 0 of 55 |
+
+**The cost is friction, and it did not transfer evenly.** Real people with an immediate ALLOW: p01 and p02 20 of 20, but p03
+only 2 of 14 (v1: 5 of 14). For p03, 4 clips were quality failures (blur), 5 showed no blink or movement (the recorder gave no
+blink prompt; the kiosk does), and 4 scored below the gate: only 6 of p03's 10 usable live clips reached 0.95 versus 20 of 20
+for the other two people. A threshold set on two people therefore did not fully generalise to a third. It was deliberately
+**not** retuned on p03; it needs data from further people before it is trusted. Printed photos and masks remain untested, and
+the random-challenge step-up path (which does not apply this gate) has no recorded accuracy data.
