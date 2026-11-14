@@ -13,6 +13,8 @@ import uuid
 import boto3
 from botocore.config import Config
 
+from .. import vault
+
 log = logging.getLogger("hid.aws")
 GALLERY_TABLE = os.environ.get("HID_GALLERY_TABLE", "hid-gallery")
 AUDIT_TABLE = os.environ.get("HID_AUDIT_TABLE", "hid-audit")
@@ -30,7 +32,7 @@ class AwsStore:
             self._ensure(AUDIT_TABLE, "subject", "ts_id", existing)
             self.available = True
         except Exception as e:  # noqa: BLE001
-            log.warning("dynamodb unavailable: %s", getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__))
+            log.warning("dynamodb unavailable: %s", (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__))
 
     def _ensure(self, name, pk, sk, existing):
         if name in existing:
@@ -48,7 +50,7 @@ class AwsStore:
                     role: str | None = None, policy: dict | None = None):
         self._bg(lambda: self.ddb.put_item(TableName=GALLERY_TABLE, Item={
             "person_id": {"S": pid}, "name": {"S": name},
-            "templates": {"S": json.dumps([t.tolist() for t in templates])},
+            "templates": {"S": vault.enc_str(json.dumps([t.tolist() for t in templates]))},
             "updated": {"N": str(int(time.time()))}, **({"email": {"S": email}} if email else {}),
             **({"role": {"S": role}} if role else {}),
             **({"policy": {"S": json.dumps(policy)}} if policy else {})}))
@@ -61,12 +63,18 @@ class AwsStore:
         if not self.available:
             return None
         out, kw = {}, {}
+        self.plain_remote = []
         try:
             while True:
                 r = self.ddb.scan(TableName=GALLERY_TABLE, **kw)
                 for it in r["Items"]:
-                    out[it["person_id"]["S"]] = {"name": it["name"]["S"], "email": it.get("email", {}).get("S"), "role": it.get("role", {}).get("S"),
-                                                  "policy": json.loads(it["policy"]["S"]) if "policy" in it else None, "templates": json.loads(it["templates"]["S"])}
+                    if not vault.is_token(it["templates"]["S"]):
+                        self.plain_remote.append(it["person_id"]["S"])
+                    try:
+                        out[it["person_id"]["S"]] = {"name": it["name"]["S"], "email": it.get("email", {}).get("S"), "role": it.get("role", {}).get("S"),
+                                                      "policy": json.loads(it["policy"]["S"]) if "policy" in it else None, "templates": json.loads(vault.dec_str(it["templates"]["S"]))}
+                    except ValueError as e:      # wrong data key for this item: skip it (that person is not recognised)
+                        log.error("cannot decrypt central templates for %s: %s", it["person_id"]["S"], e)
                 if "LastEvaluatedKey" not in r:
                     break
                 kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
@@ -90,7 +98,7 @@ class AwsStore:
             self.ddb.put_item(TableName=AUDIT_TABLE, Item=item)
             return True
         except Exception as e:  # noqa: BLE001
-            log.warning("audit write failed: %s", getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__))
+            log.warning("audit write failed: %s", (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__))
             return False
 
     def ping(self) -> bool:

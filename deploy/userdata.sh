@@ -30,6 +30,7 @@ WorkingDirectory=/opt/hid/backend
 Environment=AWS_DEFAULT_REGION=__REGION__
 Environment=HID_SES_SENDER=__SENDER__
 Environment=HID_ADMIN_CODE=__ADMIN_CODE__
+Environment=HID_DATA_KEY=__DATA_KEY__
 Environment=OMP_NUM_THREADS=4
 ExecStart=/opt/hid/venv/bin/python run.py
 Restart=always

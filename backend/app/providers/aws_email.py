@@ -48,6 +48,6 @@ class SesMailer:
             )
             return True, "sent"
         except Exception as e:  # noqa: BLE001
-            code_ = getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__)
+            code_ = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__)
             log.warning("ses send failed: %s", code_)
             return False, code_

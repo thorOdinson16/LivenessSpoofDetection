@@ -110,7 +110,7 @@ def up():
         ami = sorted(ec2.describe_images(Owners=["099720109477"], Filters=[
             {"Name": "name", "Values": ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]}, {"Name": "state", "Values": ["available"]}])["Images"],
             key=lambda i: i["CreationDate"], reverse=True)[0]["ImageId"]
-        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SENDER__", SENDER).replace("__ADMIN_CODE__", os.environ.get("HID_ADMIN_CODE", ""))
+        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SENDER__", SENDER).replace("__ADMIN_CODE__", os.environ.get("HID_ADMIN_CODE", "")).replace("__DATA_KEY__", os.environ.get("HID_DATA_KEY", ""))
         r = ec2.run_instances(ImageId=ami, InstanceType="c7i.xlarge", MinCount=1, MaxCount=1, SecurityGroupIds=[sg], UserData=ud,
                               IamInstanceProfile={"Name": role},
                               BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 40, "VolumeType": "gp3"}}],

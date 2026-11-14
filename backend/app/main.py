@@ -538,7 +538,7 @@ def lv_session(r: LvStart):
     try:
         sid = pipe.aws.rk.create_face_liveness_session(Settings={"AuditImagesLimit": 1})["SessionId"]
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, "aws_session_failed:" + getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__))
+        raise HTTPException(502, "aws_session_failed:" + (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__))
     now = time.time()
     lv = state.setdefault("lv", {})
     for k in [k for k, v in lv.items() if now - v["created"] > LV_TTL]:
@@ -571,7 +571,7 @@ def lv_result(r: LvResult):
     try:
         res = pipe.aws.rk.get_face_liveness_session_results(SessionId=r.session_id)
     except Exception as e:  # noqa: BLE001
-        return {"outcome": fusion.VERIFY, "reasons": ["aws_error:" + getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__)],
+        return {"outcome": fusion.VERIFY, "reasons": ["aws_error:" + (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__)],
                 "action": "recapture", "provider": "aws_face_liveness"}
     conf = float(res.get("Confidence") or 0.0)
     status = res.get("Status")

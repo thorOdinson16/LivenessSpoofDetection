@@ -33,7 +33,7 @@ class AwsIdentity:
             self.available = True
             self.refresh_index()
         except Exception as e:  # noqa: BLE001
-            code = getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__)
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__)
             if code == "ResourceNotFoundException":
                 try:
                     self.rk.create_collection(CollectionId=COLLECTION)
@@ -113,7 +113,7 @@ class AwsIdentity:
             top = max(best.items(), key=lambda kv: kv[1]) if best else (None, 0.0)
             return {"person_id": top[0], "similarity": top[1], "ms": (time.perf_counter() - t0) * 1000}
         except Exception as e:  # noqa: BLE001
-            code = getattr(e, "response", {}).get("Error", {}).get("Code", type(e).__name__)
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", type(e).__name__)
             if code == "InvalidParameterException":      # no face found in the image
                 return {"person_id": None, "similarity": 0.0, "note": "no_face"}
             return {"error": code, "ms": (time.perf_counter() - t0) * 1000}

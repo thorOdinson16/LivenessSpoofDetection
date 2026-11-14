@@ -1,19 +1,29 @@
-"""ArcFace identity: enrolment gallery + 1:1 / 1:N matching."""
+"""ArcFace identity: enrolment gallery + 1:1 / 1:N matching. Face templates are encrypted at rest (see vault.py)."""
 import json
+import logging
 import threading
 import time
 from pathlib import Path
 import numpy as np
+from . import vault
 from .config import DATA_DIR
+
+log = logging.getLogger("hid.gallery")
 
 
 def _norm(v):
     return v / (np.linalg.norm(v) + 1e-9)
 
 
+def _templates(d: dict) -> list:
+    """Encrypted payload (new) or plaintext list (written before encryption existed)."""
+    raw = json.loads(vault.dec_str(d["templates_enc"])) if "templates_enc" in d else d["templates"]
+    return [np.array(t, np.float32) for t in raw]
+
+
 def _person(d: dict) -> dict:
     return {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
-            "templates": [np.array(t, np.float32) for t in d["templates"]]}
+            "templates": _templates(d)}
 
 
 class Gallery:
@@ -30,10 +40,17 @@ class Gallery:
         if self.path.exists():
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for pid, d in raw.items():
-                self.people[pid] = _person(d)
+                try:
+                    self.people[pid] = _person(d)
+                except Exception as e:  # noqa: BLE001  wrong key: that person cannot be recognised (fails safe)
+                    log.error("cannot read templates for %s: %s", pid, e)
             self.last_sync = self.path.stat().st_mtime
+        legacy = any("templates" in d for d in raw.values())
         if store is not None and store.available:
             self.sync_from_store(first=True, local_count=len(raw))
+        if legacy and self.people:
+            self.save()                  # re-write the local cache encrypted
+            log.info("migrated %d local template set(s) to encrypted storage", len(self.people))
 
     def sync_from_store(self, first: bool = False, local_count: int = -1) -> bool:
         """Merge the central copy into the cache. Central wins for people it has; local-only people are pushed up."""
@@ -48,7 +65,14 @@ class Gallery:
         with self._lock:
             for pid, d in remote.items():
                 if pid not in self.people or not first:
-                    self.people[pid] = _person(d)
+                    try:
+                        self.people[pid] = _person(d)
+                    except Exception as e:  # noqa: BLE001
+                        log.error("cannot read central templates for %s: %s", pid, e)
+            for pid in getattr(self.store, "plain_remote", []):    # central copy was plaintext: re-push encrypted
+                if pid in self.people:
+                    d = self.people[pid]
+                    self.store.save_person(pid, d["name"], d["templates"], d.get("email"), d.get("role"), d.get("policy"))
             if not first:       # revocation: someone deleted centrally must disappear from the offline cache too
                 now = time.time()
                 for pid in [p for p in self.people if p not in remote and now - self._written.get(p, 0) > 120]:
@@ -63,7 +87,8 @@ class Gallery:
 
     def save(self):
         raw = {pid: {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
-                     "templates": [t.tolist() for t in d["templates"]]} for pid, d in self.people.items()}
+                     "templates_enc": vault.enc_str(json.dumps([t.tolist() for t in d["templates"]]))}
+               for pid, d in self.people.items()}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(raw), encoding="utf-8")
         tmp.replace(self.path)       # atomic
