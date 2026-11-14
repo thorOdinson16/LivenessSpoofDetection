@@ -1,52 +1,14 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 
+import Audit from './Audit.jsx';
+import Cue from './Cue.jsx';
+import People from './People.jsx';
+import { CHALLENGE_TEXT, reasonText } from './lib.js';
+
 const AwsLiveness = lazy(() => import('./AwsLiveness.jsx'));
 
 const WS_BASE = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-const CHALLENGE_TEXT = {
-  turn_left: 'Turn your head to YOUR LEFT',
-  turn_right: 'Turn your head to YOUR RIGHT',
-  blink_twice: 'Blink twice',
-};
-
-const REASON_TEXT = {
-  'quality:no_face': 'No face found: step in front of the camera',
-  'quality:too_far': 'Move closer',
-  'quality:too_close': 'Move back a little',
-  'quality:blurry': 'Image is blurry: hold still',
-  'quality:too_dark': 'Too dark: face a light',
-  'quality:too_bright': 'Too bright / glare',
-  'quality:multiple_faces': 'Only one person in view please',
-  'quality:head_turned': 'Look straight at the camera',
-  'quality:face_cut_off': 'Keep your whole face in the oval',
-  'liveness:no_motion_evidence': 'No natural movement detected',
-  'liveness:low_confidence': 'Liveness confidence is low',
-  'identity:low_confidence': 'Identity confidence is low',
-  'identity:ambiguous': 'Identity could not be told apart clearly',
-  'identity:no_match': 'Face does not match',
-  'identity:inconsistent_faces': 'Face changed during capture',
-  'session:slow_capture': 'Capture was too slow: please try again',
-  'session:bad_timestamps': 'Invalid capture timing',
-  'spoof:frozen_or_injected_frames': 'Frozen or injected video',
-  'spoof:flat_surface_motion': 'Flat surface detected (photo or screen)',
-  'spoof:antispoof_model': 'Anti-spoof model flagged a presentation attack',
-  'spoof:low_liveness': 'Liveness score too low',
-  'session:invalid_or_replayed': 'Session invalid or replayed',
-  'stepup:locked_out': 'Too many failed attempts: locked out',
-  stepup_challenge_passed: 'Challenge passed',
-  live_and_identity_match: 'Live person, identity matches',
-};
-REASON_TEXT['stepup_challenge_passed'] = 'Challenge passed';
-REASON_TEXT['schedule_exception_verified'] = 'Extra verification passed for this schedule exception';
-REASON_TEXT['offline:challenge_required'] = 'Offline mode: an active challenge is required before entry';
-REASON_TEXT['offline:cache_stale'] = 'Offline data is too old to trust: access denied';
-const reasonText = (r) => {
-  if (REASON_TEXT[r]) return REASON_TEXT[r];
-  if (r.startsWith('schedule:')) { const t = r.slice(9); return 'Schedule: ' + t.charAt(0).toUpperCase() + t.slice(1); }
-  return r.replace(/[:_]/g, ' ');
-};
 
 function frameBuffer(tsSec, jpegBlob) {
   return jpegBlob.arrayBuffer().then((buf) => {
@@ -81,6 +43,9 @@ export default function App() {
   const [adminOk, setAdminOk] = useState(false);
   const [adminMsg, setAdminMsg] = useState('');
   const [chain, setChain] = useState(null);
+  const [cue, setCue] = useState(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [stepMsg, setStepMsg] = useState('');
   const [lvOpen, setLvOpen] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpInfo, setOtpInfo] = useState(null);
@@ -138,7 +103,7 @@ export default function App() {
     if (r.status === 401) setAdminOk(false);
     refreshStatus();
   };
-  const adminHeaders = () => ({ 'Content-Type': 'application/json', 'X-Admin-Code': adminCode });
+  const adminHeaders = useCallback(() => ({ 'Content-Type': 'application/json', 'X-Admin-Code': adminCode }), [adminCode]);
   const setClock = async (preset) => {
     const r = await fetch('/api/demo/clock', { method: 'POST', headers: adminHeaders(), body: JSON.stringify({ preset }) });
     if (r.status === 401) setAdminOk(false);
@@ -178,7 +143,7 @@ export default function App() {
   };
 
   const runVerify = async (stepup = false) => {
-    setError(null); setResult(null); setOtpInfo(null); setPhase('capturing');
+    setError(null); setResult(null); setOtpInfo(null); setStepMsg(''); setPhase('capturing');
     try {
       const sres = await fetch('/api/session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -193,10 +158,19 @@ export default function App() {
       let n = 12, interval = 66;      // 0.8 s burst: keeps first-frame-to-decision under the 2 s budget
       let promptFor = (i, total) => (i < total * 0.3 ? 'Look at the camera' : 'Blink now');
       if (stepup && s.challenge) {
-        n = 24; interval = 100;
-        promptFor = (i, total) => CHALLENGE_TEXT[s.challenge[Math.min(Math.floor((i / total) * s.challenge.length), s.challenge.length - 1)]];
+        n = 24; interval = 125;          // 3 s to act (8 frames/s is enough to catch a blink)
+        setPrompt('');
+        setCue({ steps: s.challenge, count: 3, active: -1, ms: n * interval });
+        for (const k of [3, 2, 1]) { setCue((c) => ({ ...c, count: k })); await sleep(700); }
+        setCue((c) => ({ ...c, count: 0, active: 0 }));
+        promptFor = (i, total) => {
+          const idx = Math.min(Math.floor((i / total) * s.challenge.length), s.challenge.length - 1);
+          setCue((c) => (c && c.active !== idx ? { ...c, active: idx } : c));
+          return CHALLENGE_TEXT[s.challenge[idx]];
+        };
       }
       const t0 = await streamFrames(ws, n, interval, promptFor);
+      setCue(null);
       setPhase('deciding'); setPrompt('Checking…');
       ws.send(JSON.stringify({ t: 'end' }));
       const out = await decision;
@@ -205,6 +179,7 @@ export default function App() {
       setResult(out); setPhase('done'); setPrompt('');
       try { ws.close(); } catch { /* ignore */ }
     } catch (e) {
+      setCue(null);
       setError(e.message); setPhase('idle'); setPrompt('');
     }
   };
@@ -230,16 +205,37 @@ export default function App() {
     }
   };
 
+  // Who the codes are for: the person picked, or the person the face check identified (face-only lookups).
+  const stepPerson = claimed || result?.stepup_person || result?.identity?.best_id || '';
+  const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const explain = (r, j) => {
+    const d = String(j.detail || '');
+    if (r.status === 403) return 'Do a face check first: codes only work right after a face attempt.';
+    if (r.status === 409) return d.startsWith('no email') ? 'No email on file for this person.' : 'No authenticator is set up for this person.';
+    if (r.status === 429) return 'Too many wrong codes: wait a minute.';
+    if (r.status === 503) return 'Needs the central server (offline).';
+    if (d.startsWith('email_not_sent')) return 'Email could not be sent (is the address verified in SES?).';
+    return 'Could not complete that.';
+  };
   const requestOtp = async () => {
-    const r = await fetch('/api/otp/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person_id: claimed }) });
+    setStepMsg('');
+    const r = await post('/api/otp/request', { person_id: stepPerson });
     const j = await r.json().catch(() => ({}));
-    const why = String(j.detail || '');
-    setOtpInfo(r.ok ? j : { error: why.startsWith('no email') ? 'No email on file. Re-enrol with an email address.' : why.startsWith('email_not_sent') ? 'Email could not be sent (is the address verified in SES?)' : 'Could not send code' });
+    if (r.ok) setOtpInfo(j); else { setOtpInfo(null); setStepMsg(explain(r, j)); }
+  };
+  const finishWithCode = (j) => {
+    setResult((prev) => ({ ...prev, ...j, signals: undefined, live: undefined, client_ms: null, action: j.action || null, otp: true }));
+    setOtpInfo(null); setOtpCode(''); setTotpCode('');
   };
   const verifyOtp = async () => {
-    const r = await (await fetch('/api/otp/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person_id: claimed, code: otpCode, zone }) })).json();
-    setResult((prev) => ({ ...prev, ...r, signals: undefined, live: undefined, client_ms: null, action: r.action || null, otp: true }));
-    setOtpInfo(null); setOtpCode('');
+    const r = await post('/api/otp/verify', { person_id: stepPerson, code: otpCode });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) finishWithCode(j); else setStepMsg(explain(r, j));
+  };
+  const verifyTotp = async () => {
+    const r = await post('/api/totp/verify', { person_id: stepPerson, code: totpCode });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) finishWithCode(j); else setStepMsg(explain(r, j));
   };
 
   const busy = phase === 'capturing' || phase === 'deciding';
@@ -265,6 +261,8 @@ export default function App() {
         <div className="seg">
           <button className={tab === 'verify' ? 'on' : ''} onClick={() => switchTab('verify')}>Verify</button>
           <button className={tab === 'enroll' ? 'on' : ''} onClick={() => switchTab('enroll')}>Enrol</button>
+          <button className={tab === 'people' ? 'on' : ''} onClick={() => switchTab('people')}>People</button>
+          <button className={tab === 'audit' ? 'on' : ''} onClick={() => switchTab('audit')}>Audit</button>
         </div>
         <button className="theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} title="Toggle theme">
@@ -290,14 +288,15 @@ export default function App() {
         <div className="banner ok">Back online. {net.last_flush_count} offline decision{net.last_flush_count === 1 ? '' : 's'} synced to the central log.</div>
       )}
 
-      <main className="layout">
+      <main className="layout" style={{ display: tab === 'verify' || tab === 'enroll' ? undefined : 'none' }}>
         <section className="card stage">
           <div className={`cam ${camClass}`}>
             <video ref={videoRef} autoPlay playsInline muted />
             <div className="corners"><i /><i /><i /><i /></div>
             <div className="oval" />
             <span className="chip"><i className="pulse" />{chip}</span>
-            {prompt && <div className="prompt">{prompt}</div>}
+            {prompt && !cue && <div className="prompt">{prompt}</div>}
+            {cue && <Cue cue={cue} />}
           </div>
           {camErr && <p className="msg bad">{camErr}</p>}
 
@@ -346,7 +345,7 @@ export default function App() {
                 <button className="btn primary" onClick={() => runVerify(true)} disabled={busy}>Quick challenge</button>
                 <button className="btn" onClick={() => setLvOpen(true)} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>AWS liveness check</button>
                 <button className="btn" onClick={() => runVerify(false)} disabled={busy}>Recapture</button>
-                {claimed && <button className="btn" onClick={requestOtp} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>Email a code</button>}
+                {stepPerson && <button className="btn" onClick={requestOtp} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>Email a code</button>}
               </div>
               {otpInfo && (
                 <div className="otp">
@@ -359,11 +358,22 @@ export default function App() {
                   )}
                 </div>
               )}
+              {stepPerson && (
+                <div className="otp">
+                  <input value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))} placeholder="Authenticator code" maxLength={6} inputMode="numeric"
+                    onKeyDown={(e) => e.key === 'Enter' && totpCode.length === 6 && verifyTotp()} />
+                  <button className="btn" onClick={verifyTotp} disabled={busy || totpCode.length !== 6}>Use authenticator</button>
+                  <span className="hint">Works offline</span>
+                </div>
+              )}
+              {stepMsg && <p className="msg bad">{stepMsg}</p>}
             </div>
           )}
           {result?.signals && <Signals s={result.signals} />}
         </aside>
       </main>
+      {tab === 'people' && <People adminOk={adminOk} headers={adminHeaders} pol={pol} offline={offline} onChanged={loadPeople} />}
+      {tab === 'audit' && <Audit adminOk={adminOk} headers={adminHeaders} active />}
       {net && (
         <section className="card demo">
           <div className="cap">Admin and audit</div>

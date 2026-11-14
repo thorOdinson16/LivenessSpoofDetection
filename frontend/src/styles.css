@@ -190,3 +190,35 @@ body, .card, .btn, select, input, .seg, .seg button, .theme { transition: backgr
 .demo .hint { padding-bottom: 10px; }
 
 .warnTxt { color: var(--deny); font-weight: 600; }
+
+/* ---------- step-up cue ---------- */
+.cuebox { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #fff; text-align: center; pointer-events: none; }
+.cuebox.ready { background: rgba(10, 10, 9, .66); }
+.cuebox.go { justify-content: flex-start; padding-top: 52px; background: linear-gradient(rgba(10,10,9,.7), rgba(10,10,9,0) 55%); }
+.cue-eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; opacity: .85; }
+.cue-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.cue-steps li { display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,.14); font-weight: 600; font-size: 15px; }
+.cue-steps li.on { background: #fff; color: #131312; }
+.cue-steps .n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: rgba(255,255,255,.25); }
+.cue-steps li.on .n { background: #131312; color: #fff; }
+.cue-count { font-size: 96px; font-weight: 800; line-height: 1; }
+.cue-icon { width: 54px; height: 54px; }
+.cue-bar { width: min(260px, 70%); height: 6px; border-radius: 3px; background: rgba(255,255,255,.25); overflow: hidden; }
+.cue-bar i { display: block; height: 100%; background: #fff; transform-origin: left; animation: drain linear forwards; }
+@keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* ---------- admin tables ---------- */
+.pad { padding: 18px 20px; }
+.tblwrap { overflow-x: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.tbl th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.tbl td { padding: 10px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.tbl .acts { white-space: nowrap; text-align: right; }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); }
+.pill.ok { background: var(--allow-bg); color: var(--allow); }
+.pill.bad { background: var(--deny-bg); color: var(--deny); }
+.btn.sm { padding: 5px 10px; font-size: 12.5px; margin-left: 4px; }
+.btn.danger { color: var(--deny); }
+.checks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.msg.warn { color: var(--verify); }
+code { background: var(--line-2); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; word-break: break-all; }
