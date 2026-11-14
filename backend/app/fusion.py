@@ -82,13 +82,22 @@ def decide(signals: dict, ident: dict | None, quality_ok: bool, quality_reasons:
     mo = signals.get("motion")
     alive = bool(mo and mo.score is not None and (mo.detail.get("blinks", 0) >= 1 or (
         mo.detail.get("move", 0) >= lc["min_move"] and mo.detail.get("rot", 0) >= lc["min_rot"])))
-    if live >= lc["live_hi"] and iband == "ok" and alive and not veto:
+    # The pretrained anti-spoof model is the one check that separates live from attack on our recordings, so it is a
+    # GATE, not one vote among five: on train+validation people every live clip scored >= 0.99 and every attack
+    # <= 0.78, yet the other (near-constant, live-leaning) votes outvoted it and let replayed video through.
+    a_sig = signals.get("antispoof")
+    gate_min = lc.get("antispoof_allow_min", 0.95)
+    gate_ok = bool(a_sig is not None and a_sig.score is not None and a_sig.score >= gate_min)
+
+    if live >= lc["live_hi"] and iband == "ok" and alive and not veto and gate_ok:
         outcome, reasons = ALLOW, ["live_and_identity_match"]
     else:
         outcome = VERIFY
         reasons = ([ireason] if ireason else []) + (["liveness:low_confidence"] if live < lc["live_hi"] else [])
         if not alive:
             reasons.append("liveness:no_motion_evidence")
+        if not gate_ok:
+            reasons.append("liveness:antispoof_below_gate")
         reasons += ["liveness:veto_" + v for v in veto]
 
     # fail-safe: an unavailable check can never yield ALLOW

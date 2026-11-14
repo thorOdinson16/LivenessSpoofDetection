@@ -18,6 +18,7 @@ liveness:                  # CALIBRATE
   antispoof_spoof_deny: 0.80     # mean spoof prob above this => hard DENY
   device_hard: 0.85
   planar_hard: 0.90
+  antispoof_allow_min: 0.95   # ALLOW needs the anti-spoof model's real-probability >= this (see fusion.py). From train+validation people only: live min 0.991, attack max 0.782; 0.95 is the log-odds midpoint
   live_hi: 0.70
   live_lo: 0.35
   weights: {antispoof: 3.0, device: 1.2, planar: 1.5, moire: 1.0, motion: 1.2}
