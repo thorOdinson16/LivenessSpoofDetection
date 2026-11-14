@@ -1,0 +1,253 @@
+# System Design: HID Face Liveness & Access Kiosk
+
+**Challenge:** "Can You Spot a Spoof?": tell a live person from a presentation attack (printed photo, screen replay, video replay, mask), verify identity, and decide ALLOW / REQUEST VERIFICATION / DENY within 2 seconds.
+
+## 0. What "rock solid" means here
+
+No liveness system is perfectly error-proof, so this design aims for four things:
+
+1. **Fail-safe.** An error, timeout or missing check can never produce ALLOW.
+2. **Independent checks.** Each spoof type is caught by at least two unrelated checks, so beating one isn't enough.
+3. **Always on time.** A hard server cutoff guarantees a decision in under 2 s.
+4. **Measured.** Error rates are measured on our own data and reported per spoof type.
+
+AWS services are swappable providers behind fixed interfaces. Everything else can be built locally before AWS access arrives.
+
+---
+
+## 1. Architecture
+
+```
+┌──────────────── KIOSK (browser, React) ────────────────┐
+│ Webcam → face-in-oval guide → stream frames (WebSocket)│
+│ Shows ALLOW / VERIFY / DENY + decision time + reasons  │
+└───────────────┬────────────────────────────────────────┘
+                │ session_id + one-time nonce, timestamped frames
+┌───────────────▼──────────── DECISION SERVICE (FastAPI) ────────────────────┐
+│ 0. Session guard   nonce single-use, frame timestamps go up, 2 s deadline  │
+│ 1. Quality gate    1 face only, size, blur, brightness, head angle         │
+│ 2. Liveness checks (run in parallel, per frame + over the whole burst)     │
+│    A. Anti-spoof model   MiniFASNet ×2 (ONNX)  → print / screen / mask     │
+│    B. Phone/paper finder YOLOv8n "cell phone" + rectangular edges round face│
+│    C. Flatness check     landmark motion fits a flat plane? → photo/screen │
+│    D. Screen-pattern     frequency analysis for moiré/pixel grid → screen  │
+│    E. Natural motion     blink + small natural face movement               │
+│ 3. Identity        ArcFace (InsightFace) vs enrolled gallery (1:1 / 1:N)    │
+│ 4. Fusion          calibrated scores → ALLOW / REQUEST_VERIFICATION / DENY │
+│ 5. Step-up         random challenge (turn head / blink ×2) or OTP, 3 tries │
+│ 6. Audit + metrics scores, timings, outcome (no raw images by default)     │
+└───────────────┬────────────────────────────────────────────────────────────┘
+                │ swappable providers (same interface)
+        Local models (now)  ⇄  AWS Rekognition (when the sandbox opens)
+```
+
+### Components
+
+| Component | Tech | Responsibility |
+|---|---|---|
+| Kiosk UI | React + Vite, `getUserMedia`, WebSocket | Guide the user into position, stream a ~0.8 s burst of frames, show the result, run the step-up flow |
+| Decision service | Python 3.10+, FastAPI, ONNX Runtime, worker pool | Session guard, checks, fusion, decision, step-up |
+| Face detection / landmarks | InsightFace SCRFD, MediaPipe FaceMesh | Face box, quality, landmarks for flatness and blink checks |
+| Anti-spoof model | MiniFASNet V2 + V1SE (Silent-Face-Anti-Spoofing), ONNX | Score each frame for spoof texture |
+| Phone/paper finder | YOLOv8n (COCO "cell phone") + edge detection | Find a phone or paper border around the face |
+| Identity | InsightFace ArcFace (`buffalo_l`) | 512-d embeddings, matched against enrolled templates |
+| Storage (local → AWS) | SQLite/JSON → DynamoDB + S3 | Enrolled people, face templates, audit log |
+| Evaluation | `eval.py` | Run the pipeline on the recorded dataset and output the metrics tables |
+
+---
+
+## 2. Spoof coverage: each spoof type is caught by at least two checks
+
+| Spoof | A. Model | B. Phone/paper | C. Flatness | D. Moiré | E. Motion | Step-up |
+|---|---|---|---|---|---|---|
+| Printed photo | ✅ | ✅ paper edges | ✅ | – | ✅ no blink | ✅ |
+| Screen replay (photo) | ✅ | ✅ phone | ✅ | ✅ | ✅ | ✅ |
+| Video replay | ✅ | ✅ phone | ✅ | ✅ | ❌ (video has blinks) | ✅ random challenge |
+| Printed paper mask | ✅ | partial | ✅ | – | partial | ✅ |
+| 3D mask | partial | ❌ | ❌ (it's 3D) | – | partial (eyes) | ✅ |
+
+### The flatness check (C)
+A photo or screen is flat. When it moves, its face landmarks shift in a way a single flat-plane transform (a homography) predicts almost exactly. A real face is 3D: the nose, cheeks and ears shift relative to each other as the head turns, so the same transform leaves a large error.
+
+- Track about 20 stable landmarks (nose tip, eye corners, mouth corners, jaw points) across the burst.
+- For each pair of frames, fit a homography with RANSAC and measure the error it leaves.
+- Low error together with real movement means **flat, so spoof**. Too little movement means **inconclusive**, so the check contributes nothing rather than a false pass.
+
+This catches a hand-held printout, which moves but moves *flat*. That's the attack that beats the KYC repo's simple motion check.
+
+### Known weak spot: 3D masks
+3D masks aren't flat and can look like skin. They're handled by the anti-spoof model, the eye-region and blink checks, and above all the **random step-up challenge** in the uncertain middle zone. We'll say this openly in the demo rather than claim it's solved.
+
+---
+
+## 3. The 2-second budget
+
+Frames are processed as they arrive, overlapping capture.
+
+| Stage | Budget |
+|---|---|
+| Capture burst (12 frames @ 15 fps) | 800 ms |
+| Per-frame processing during capture (face detection ~15 ms, MiniFASNet ×2 ~20 ms, landmarks) | 0 ms extra |
+| After capture: flatness check, YOLO on 3 frames, ArcFace on the 3 sharpest frames, fusion | ~250 ms |
+| Network + rendering | ~150 ms |
+| **Target** | **p50 ≈ 1.2 s, p95 < 1.6 s, hard server cutoff 1.8 s** |
+
+- **Decision time** is measured from the first frame captured to the decision shown, and logged for every request.
+- The **step-up verification** happens after the first decision and is a separate step, as the challenge brief describes it ("ask for an additional step").
+- **AWS Rekognition Face Liveness** uses its own oval-plus-colour-flash flow that usually takes **longer than 2 s**. It therefore fits best as a step-up provider or a cross-check, not the main 2-second path. We'll time it once we have access.
+
+---
+
+## 4. Decision logic (fail-safe)
+
+```
+if session invalid / nonce reused / frames out of order      → DENY
+if quality gate fails (blur, dark, no/multiple faces, angle) → REQUEST_VERIFICATION (recapture)
+if hard spoof flag (phone found around face, flatness test
+   strongly says flat, or model spoof score > T_deny)        → DENY
+L = calibrated fusion of the A–E scores (logistic regression)
+I = identity similarity (best match, plus gap between 1st and
+    2nd best match in 1:N, plus same identity in every frame)
+if L ≥ T_live_hi and I ≥ T_id_hi                             → ALLOW
+if L ≤ T_live_lo or I < T_id_lo                              → DENY
+else                                                         → REQUEST_VERIFICATION
+any exception / timeout / missing check                      → never ALLOW; at most REQUEST_VERIFICATION
+step-up failed 3×                                            → DENY + 60 s lockout
+```
+
+### Thresholds
+- All thresholds live in a single config file (`config/thresholds.yaml`).
+- They're **set from our evaluation data**, at a target where at most 1% of spoofs are wrongly accepted. They are never guessed.
+- The gap between the high and low thresholds is the REQUEST_VERIFICATION zone. Its width trades user friction against security.
+
+### Step-up verification
+- **Random challenge:** a random sequence from {turn left, turn right, blink twice, smile}, shown on screen. A pre-recorded video can't predict it.
+- **Recapture:** when the quality gate fails, with a hint on screen ("move closer", "more light").
+- **OTP:** sent to the enrolled person's email, as a fallback when the face is consistently unclear.
+- Every step-up attempt is itself checked by the liveness checks.
+
+---
+
+## 5. Robustness and error-proofing
+
+| Risk | Mitigation |
+|---|---|
+| Slow first request (cold start) | Models load and warm up at startup; `/health` reports not-ready until warm-up is done |
+| Corrupted or wrong model file | Check each model file's SHA-256 hash at startup and refuse to start on a mismatch |
+| A check hangs | Per-stage timeouts; CPU-heavy work runs in a worker pool; a stage that runs over is dropped and its result counts as missing |
+| A check is missing or errors | ALLOW becomes impossible; the result is capped at REQUEST_VERIFICATION |
+| AWS outage or throttling | Fall back to the local provider; record which provider was used in the audit log |
+| Replayed request | One-time nonce per session, timestamp window, timestamps must increase |
+| Face swapped mid-capture | The identity embedding must stay consistent across every frame |
+| Multiple people in front of the camera | Quality gate requires exactly one dominant face |
+| Bad lighting or blur | Quality gate sends to REQUEST_VERIFICATION (recapture), never to a false DENY |
+| Too many attempts | 3 tries, then a 60 s lockout |
+| Builds that can't be reproduced | Pinned dependency versions and a fixed list of model files with hashes |
+| Privacy | Store embeddings, not raw images; raw frames are kept only in eval mode |
+
+### Tests
+- **Unit tests** for each check, using known inputs.
+- **Golden-set regression:** a fixed set of clips whose expected outcomes must not change.
+- **Latency test:** 100 runs, failing if p95 exceeds 2 s.
+- **Failure tests:** kill a model, inject a timeout or corrupt a frame, then assert the result is never ALLOW.
+
+---
+
+## 6. Evaluation: the "Show Performance" numbers
+
+### Dataset
+- **Live:** 4–5 team members × 3 lighting conditions (bright, dim, backlit) × several clips each.
+- **Spoofs:** for each person, a printed photo, a photo on a phone screen, a video replay on a phone or laptop, and a printed paper mask with eye holes.
+- **Optional:** CelebA-Spoof samples for extra variety.
+- **Split by person:** the people used to calibrate thresholds are never in the test set.
+
+### Metrics (following ISO/IEC 30107-3)
+
+| Metric | Meaning |
+|---|---|
+| APCER (per spoof type) | Share of spoofs wrongly accepted as live |
+| BPCER | Share of real people wrongly rejected as spoofs |
+| ACER | The average of APCER and BPCER |
+| FAR / FRR (identity) | Wrong person accepted / right person rejected |
+| Verification rate | How often REQUEST_VERIFICATION is triggered |
+| Decision time | p50, p95 and max |
+
+### Output
+`eval.py` runs the whole pipeline on the dataset and produces:
+- a table of results per scenario (counts of ALLOW / VERIFY / DENY for each spoof type and for live users);
+- the metrics table above;
+- a decision-time histogram.
+
+These go straight into the demo slides.
+
+---
+
+## 7. AWS plan (once sandbox access arrives)
+
+| Need | AWS service |
+|---|---|
+| Second identity provider | Rekognition face collections + `SearchFacesByImage` / `CompareFaces` |
+| Liveness cross-check / step-up | Rekognition Face Liveness (Amplify `FaceLivenessDetector`) |
+| Backend hosting | EC2 (CPU, e.g. c6i/c7i) or ECS Fargate |
+| Frontend hosting | S3 + CloudFront, or Amplify Hosting |
+| Enrolled people + audit log | DynamoDB |
+| Face templates / eval artifacts | S3 |
+| OTP | SES email (SMS via SNS is often blocked in sandbox accounts) |
+
+Each one plugs in behind an existing provider interface (`IdentityProvider`, `LivenessProvider`, `OtpProvider`), so the local pipeline keeps working if AWS is unavailable.
+
+---
+
+## 8. Project layout
+
+```
+HIDHack/
+├── backend/
+│   ├── app/
+│   │   ├── main.py              # FastAPI app, WebSocket /session, /health, /enroll
+│   │   ├── config.py            # settings + thresholds.yaml loader
+│   │   ├── session.py           # nonce, deadline, frame validation
+│   │   ├── quality.py           # quality gate
+│   │   ├── signals/
+│   │   │   ├── antispoof.py     # MiniFASNet (A)
+│   │   │   ├── device.py        # YOLOv8n phone/paper finder (B)
+│   │   │   ├── planarity.py     # flatness check (C)
+│   │   │   ├── moire.py         # screen-pattern check (D)
+│   │   │   └── motion.py        # blink + natural motion (E)
+│   │   ├── identity.py          # ArcFace + gallery
+│   │   ├── fusion.py            # calibrated fusion + decision logic
+│   │   ├── stepup.py            # challenge / OTP
+│   │   ├── providers/           # local + aws implementations
+│   │   └── audit.py
+│   ├── models/                  # ONNX files + hashes.json
+│   ├── config/thresholds.yaml
+│   └── tests/
+├── frontend/                    # React kiosk
+├── eval/
+│   ├── record.py                # dataset recording tool
+│   ├── eval.py                  # metrics + report
+│   └── calibrate.py             # fit fusion model + thresholds
+└── SYSTEM_DESIGN.md
+```
+
+---
+
+## 9. Build plan
+
+| Phase | Work | AWS needed? |
+|---|---|---|
+| 1 | Set up the project: FastAPI + WebSocket, React kiosk, config, provider interfaces | No |
+| 2 | Quality gate, InsightFace detection + ArcFace, enrolment | No |
+| 3 | Liveness checks A–E (reusing the blink code from the KYC repo) | No |
+| 4 | Fusion, decision logic, step-up flow | No |
+| 5 | Recording tool, record the dataset, `calibrate.py`, `eval.py` | No |
+| 6 | Rekognition providers, deploy to EC2/S3, DynamoDB, SES | Yes |
+| 7 | Failure tests, latency test, demo rehearsal, slides with the metrics | – |
+
+### Reused from `thorOdinson16/kyc_automation`
+- The blink measure that adapts to each person's eye shape (`liveness_service.py`), used in check E.
+- The face-matching pattern (`face_service.py`), upgraded from FaceNet to ArcFace.
+- The webcam burst capture pattern (`CameraCapture.jsx`).
+
+### Open question
+Does the kiosk use a **badge or ID number** (1:1 match), **face only** (1:N lookup), or both? The design supports both. Knowing the scenario sets the identity thresholds.
