@@ -30,7 +30,7 @@ liveness:                  # CALIBRATE
 
 identity:                  # CALIBRATE (cosine similarity, ArcFace)
   id_hi: 0.45
-  id_lo: 0.30
+  id_lo: 0.40   # raised from 0.30: on 3 recorded people genuine min 0.691, impostor max 0.326 (eval/identity_report.py); keeps a stranger from opening a step-up for someone else
   margin: 0.05             # 1:N gap between best and second-best person
   consistency_min: 0.60    # min similarity between frame embeddings
 
