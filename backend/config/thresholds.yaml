@@ -42,3 +42,34 @@ aws:
   enabled: true
   liveness_min: 90.0     # Rekognition Face Liveness confidence (0-100) needed to pass
   min_similarity: 0.80    # Rekognition similarity (0-1) required to agree with the local match
+
+policy:                    # context-aware access: campus access schedule
+  tz_offset_minutes: 330   # server clock, India Standard Time
+  grace_minutes: 15        # just outside a window => step-up instead of deny
+  default_zone: main-gate
+  default_role: student    # for people enrolled without a role
+  zones: [main-gate, library, classroom, lab, server-room]
+  closed_dates: []         # ISO dates when the campus is closed, e.g. ["2026-11-14"]
+  allow_demo_clock: true   # lets a demo override the clock (shown on screen)
+  roles:
+    student:
+      windows: [{days: [0, 1, 2, 3, 4], start: "08:00", end: "20:00"}]
+      zones: [main-gate, library, classroom, lab]
+    staff:
+      windows: [{days: [0, 1, 2, 3, 4, 5], start: "06:00", end: "22:00"}]
+      zones: [main-gate, library, classroom, lab]
+    admin:
+      windows: [{days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "23:59"}]
+      zones: ["*"]
+    visitor:
+      windows: []
+      exception: true     # always needs extra verification
+      zones: [main-gate, library]
+
+offline:                   # fail-safe mode when the central services are unreachable
+  check_interval_s: 5
+  failures_to_trip: 2
+  max_cache_age_h: 24      # cached gallery/policy older than this => DENY while offline
+  id_hi_bonus: 0.10        # stricter identity threshold while offline
+  live_hi_bonus: 0.10      # stricter liveness threshold while offline
+  require_challenge: true  # an active challenge must pass before ALLOW while offline
