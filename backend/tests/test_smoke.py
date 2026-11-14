@@ -1,4 +1,4 @@
-import cv2, numpy as np, pathlib, pytest
+import cv2, pathlib, pytest
 from app.pipeline import Pipeline
 from app.identity import Gallery
 from app.types import Frame

@@ -2,7 +2,7 @@
 
 ## User goal and constraints
 
-Continue the HID hackathon project in `C:\Users\AbhiDS\Documents\HIDHack`.
+Continue the HID hackathon project in the project root.
 User wants an original trained liveness model to complement the existing pretrained models.
 Agreed first step: train a fusion classifier over the existing signal features, measure against
 the manually weighted baseline, and activate only if evidence supports it. Deadline: **15:00 IST,

@@ -10,7 +10,6 @@ Descriptive only: 3 people, one webcam, a single-clip enrolment (the kiosk's gui
 rejects here are pessimistic), thresholds are the kiosk's provisional values.
 """
 import argparse
-import json
 import math
 import tempfile
 from collections import defaultdict

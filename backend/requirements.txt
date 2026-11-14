@@ -8,4 +8,7 @@ onnxruntime==1.23.2
 insightface==0.7.3
 ultralytics
 PyYAML==6.0.1
+python-dotenv==1.2.2
+boto3==1.43.80
+cryptography==46.0.5
 pytest==9.0.2

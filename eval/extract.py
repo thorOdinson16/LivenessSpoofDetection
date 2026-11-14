@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from common import DATA, ROOT, digest
+from common import DATA, ROOT
 
 
 def json_scalar(value):

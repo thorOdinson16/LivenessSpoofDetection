@@ -5,7 +5,6 @@ try:  # importing torch first lets onnxruntime-gpu find torch's bundled CUDA/cuD
     import torch  # noqa: F401
 except Exception:  # noqa: BLE001
     pass
-import cv2
 import numpy as np
 from insightface.app import FaceAnalysis
 

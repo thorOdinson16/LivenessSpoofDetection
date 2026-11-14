@@ -8,7 +8,6 @@ import logging
 import os
 import threading
 import time
-import uuid
 
 import boto3
 from botocore.config import Config

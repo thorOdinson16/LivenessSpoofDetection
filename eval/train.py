@@ -1,6 +1,5 @@
 """Fit on TRAIN people, select ALLOW threshold on VALIDATION people. Never fit on TEST."""
 import argparse
-import json
 import time
 from pathlib import Path
 

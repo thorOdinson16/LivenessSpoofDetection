@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from common import DATA, ROOT, SCENARIOS, digest, read_rows, replay, signals_from, validate_rows, write_json
+from common import DATA, ROOT, SCENARIOS, digest, read_rows, replay, validate_rows, write_json
 
 SIGNAL_NAMES = {"antispoof": "Anti-spoof model", "device": "Phone/screen finder", "planar": "Flat-surface test",
                 "moire": "Screen-pattern test", "motion": "Natural motion"}
@@ -67,7 +67,6 @@ def summarise(rows, cfg):
 
 def ablation(rows):
     """How well each check separates live from attack on its own (usable clips only). 1.0 = perfect, 0.5 = useless."""
-    from app import fusion
     usable = [r for r in rows if r["quality_ok"] and not r["frozen"]]
     res = {}
     for name in SIGNAL_NAMES:

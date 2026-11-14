@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import main, policy
+from app import main
 from app.audit import AuditLog
 from app.config import load_thresholds
 from app.connectivity import Connectivity

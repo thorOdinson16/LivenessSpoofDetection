@@ -27,3 +27,6 @@ backend/config/trained_fusion.json
 
 # keep the template, ignore real env files
 !.env.example
+
+# photo of an event slide that shows audience members: keep local
+AdditionalChallenges.jpeg

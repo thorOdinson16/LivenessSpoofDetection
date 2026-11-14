@@ -1,6 +1,5 @@
 """Synthetic software tests only; these are NOT biometric accuracy results."""
 import copy
-import importlib.util
 import json
 import sys
 import subprocess
@@ -21,7 +20,7 @@ from app import fusion
 from app.config import load_thresholds
 from app.learned_fusion import FEATURE_NAMES, SCHEMA, feature_vector, load_model, predict, validate_model
 from app.types import Signal
-from common import signals_from, validate_rows
+from common import validate_rows
 from evaluate import evaluate, metrics
 from record import save_clip, validate_clip
 from train import fit

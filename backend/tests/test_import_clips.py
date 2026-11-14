@@ -1,6 +1,5 @@
 """Importing clips from another machine: validation and safety (synthetic images only; not accuracy results)."""
 import hashlib
-import io
 import json
 import sys
 import zipfile
