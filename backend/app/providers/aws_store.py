@@ -56,9 +56,10 @@ class AwsStore:
     def delete_person(self, pid: str):
         self._bg(lambda: self.ddb.delete_item(TableName=GALLERY_TABLE, Key={"person_id": {"S": pid}}))
 
-    def load_people(self) -> dict:
+    def load_people(self) -> dict | None:
+        """Central gallery, or None if it could not be read completely (never a partial or empty guess)."""
         if not self.available:
-            return {}
+            return None
         out, kw = {}, {}
         try:
             while True:
@@ -71,6 +72,7 @@ class AwsStore:
                 kw["ExclusiveStartKey"] = r["LastEvaluatedKey"]
         except Exception as e:  # noqa: BLE001
             log.warning("load_people failed: %s", type(e).__name__)
+            return None
         return out
 
     # ---- audit ----

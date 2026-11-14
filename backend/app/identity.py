@@ -43,6 +43,8 @@ class Gallery:
             remote = self.store.load_people()
         except Exception:  # noqa: BLE001
             return False
+        if remote is None:           # fetch failed or incomplete: keep the cache untouched (never treat as "empty")
+            return False
         with self._lock:
             for pid, d in remote.items():
                 if pid not in self.people or not first:

@@ -65,7 +65,7 @@ def test_outside_hours_denied_even_with_extra_proof(monkeypatch, now):
 def test_zone_not_allowed_denied(monkeypatch):
     setup(monkeypatch, FRI_10)
     assert gate(allow(), "stu", zone="server-room", extra=True)["outcome"] == "DENY"
-    assert gate(allow("adm"), "adm", zone="server-room")["outcome"] == "ALLOW"
+    assert gate(allow("adm"), "adm", zone="server-room", extra=True)["outcome"] == "ALLOW"   # high-security door
 
 
 def test_visitor_always_needs_stepup(monkeypatch):
@@ -215,3 +215,27 @@ def test_probe_exception_counts_as_failure():
     net = Connectivity(boom, interval_s=999, failures_to_trip=1)
     net.check_now()
     assert net.mode == "offline"
+
+
+# ---------------- gallery sync must never treat a failed fetch as "everyone was deleted" ----------------
+def test_failed_central_fetch_keeps_cache(tmp_path):
+    import numpy as np
+    from app.identity import Gallery
+
+    class Store:
+        available = True
+        fail = False
+        def load_people(self):
+            return None if self.fail else {}
+        def save_person(self, *a, **k):
+            pass
+
+    st = Store()
+    g = Gallery(path=tmp_path / "g.json", store=st)
+    emb = [np.random.default_rng(i).normal(size=512).astype("float32") for i in range(4)]
+    g.enroll("p1", "P", emb)
+    g._written["p1"] = 0                      # old enough that a genuine central deletion would remove it
+    st.fail = True
+    assert g.sync_from_store() is False and "p1" in g.people          # failed read: cache intact
+    st.fail = False
+    assert g.sync_from_store() is True and "p1" not in g.people       # genuine empty central: revoked
