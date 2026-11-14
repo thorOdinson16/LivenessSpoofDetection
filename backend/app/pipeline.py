@@ -33,6 +33,18 @@ class Pipeline:
         self.aws = AwsIdentity() if self.cfg.get("aws", {}).get("enabled", True) else None
         self.pool = ThreadPoolExecutor(max_workers=6)
         self.ready = False
+        self.is_offline = lambda: False          # set by the API layer (connectivity monitor)
+
+    def effective_cfg(self) -> dict:
+        """Stricter thresholds while OFFLINE (no central cross-checks available)."""
+        if not self.is_offline():
+            return self.cfg
+        import copy
+        c = copy.deepcopy(self.cfg)
+        o = self.cfg.get("offline", {})
+        c["identity"]["id_hi"] += o.get("id_hi_bonus", 0.10)
+        c["liveness"]["live_hi"] = min(0.99, c["liveness"]["live_hi"] + o.get("live_hi_bonus", 0.10))
+        return c
 
     def warmup(self):
         dummy = np.random.randint(0, 255, (480, 640, 3), np.uint8)
@@ -114,7 +126,8 @@ class Pipeline:
         }
         sharp = sorted(good, key=lambda f: f.quality.get("blur", 0), reverse=True)[:3]
         id_job = self.pool.submit(lambda: [self.engine.embed(f) for f in sharp])
-        aws_job = self.pool.submit(self.aws.search, sharp[0].image) if self.aws and self.aws.available else None
+        use_aws = self.aws and self.aws.available and not self.is_offline()
+        aws_job = self.pool.submit(self.aws.search, sharp[0].image) if use_aws else None
         wait(list(jobs.values()) + [id_job] + ([aws_job] if aws_job else []), timeout=max(remaining, 0.05))
 
         signals: dict[str, Signal] = {}
@@ -132,7 +145,7 @@ class Pipeline:
         if ident is not None and aws_job is not None:
             ident["aws"] = aws_job.result() if aws_job.done() and not aws_job.exception() else {"error": "timeout"}
             ident["aws"]["person_indexed"] = ident.get("best_id") in self.aws.indexed
-        out = fusion.decide(signals, ident, True, [], cfg)
+        out = fusion.decide(signals, ident, True, [], self.effective_cfg())
         out.update(
             signals={n: dict(score=s.score, hard=s.hard_spoof, **s.detail) for n, s in signals.items()},
             identity=None if ident is None else {k: v for k, v in ident.items()},

@@ -1,6 +1,7 @@
 """ArcFace identity: enrolment gallery + 1:1 / 1:N matching."""
 import json
 import threading
+import time
 from pathlib import Path
 import numpy as np
 from .config import DATA_DIR
@@ -10,44 +11,83 @@ def _norm(v):
     return v / (np.linalg.norm(v) + 1e-9)
 
 
+def _person(d: dict) -> dict:
+    return {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
+            "templates": [np.array(t, np.float32) for t in d["templates"]]}
+
+
 class Gallery:
+    """Enrolled people. The local JSON file is the offline cache; DynamoDB is the durable central copy."""
+
     def __init__(self, path: Path | None = None, store=None):
         self.store = store
         self.path = path or (DATA_DIR / "gallery.json")
         self._lock = threading.Lock()
         self.people: dict[str, dict] = {}
+        self.last_sync: float | None = None          # when the cache last matched central
+        self._written: dict[str, float] = {}         # recent local writes (not yet visible centrally)
+        raw = {}
         if self.path.exists():
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for pid, d in raw.items():
-                self.people[pid] = {"name": d["name"], "email": d.get("email"), "templates": [np.array(t, np.float32) for t in d["templates"]]}
+                self.people[pid] = _person(d)
+            self.last_sync = self.path.stat().st_mtime
         if store is not None and store.available:
-            # DynamoDB is the durable copy: add anyone missing locally (e.g. after a redeploy), push anyone missing there
-            remote = store.load_people()
+            self.sync_from_store(first=True, local_count=len(raw))
+
+    def sync_from_store(self, first: bool = False, local_count: int = -1) -> bool:
+        """Merge the central copy into the cache. Central wins for people it has; local-only people are pushed up."""
+        if self.store is None or not self.store.available:
+            return False
+        try:
+            remote = self.store.load_people()
+        except Exception:  # noqa: BLE001
+            return False
+        with self._lock:
             for pid, d in remote.items():
-                if pid not in self.people:
-                    self.people[pid] = {"name": d["name"], "email": d.get("email"), "templates": [np.array(t, np.float32) for t in d["templates"]]}
-            for pid, d in self.people.items():
+                if pid not in self.people or not first:
+                    self.people[pid] = _person(d)
+            if not first:       # revocation: someone deleted centrally must disappear from the offline cache too
+                now = time.time()
+                for pid in [p for p in self.people if p not in remote and now - self._written.get(p, 0) > 120]:
+                    self.people.pop(pid, None)
+            for pid, d in list(self.people.items()):
                 if pid not in remote:
-                    store.save_person(pid, d["name"], d["templates"], d.get("email"))
-            if len(self.people) != len(raw if self.path.exists() else {}):
+                    self.store.save_person(pid, d["name"], d["templates"], d.get("email"), d.get("role"), d.get("policy"))
+            if len(self.people) != local_count or not first:
                 self.save()
+            self.last_sync = time.time()
+        return True
 
     def save(self):
-        raw = {pid: {"name": d["name"], "email": d.get("email"), "templates": [t.tolist() for t in d["templates"]]} for pid, d in self.people.items()}
+        raw = {pid: {"name": d["name"], "email": d.get("email"), "role": d.get("role"), "policy": d.get("policy"),
+                     "templates": [t.tolist() for t in d["templates"]]} for pid, d in self.people.items()}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(raw), encoding="utf-8")
         tmp.replace(self.path)       # atomic
 
-    def enroll(self, pid: str, name: str, embeddings: list[np.ndarray], email: str | None = None):
+    def enroll(self, pid: str, name: str, embeddings: list[np.ndarray], email: str | None = None,
+               role: str | None = None, policy: dict | None = None):
         embs = [_norm(e) for e in embeddings]
         if len(embs) < 3:
             raise ValueError("need at least 3 face embeddings to enrol")
         mean = _norm(np.mean(embs, axis=0))
         with self._lock:
-            self.people[pid] = {"name": name, "email": email, "templates": [mean] + embs[:7]}
+            self.people[pid] = {"name": name, "email": email, "role": role, "policy": policy,
+                                "templates": [mean] + embs[:7]}
+            self._written[pid] = time.time()
             self.save()
             if self.store:
-                self.store.save_person(pid, name, self.people[pid]["templates"], email)
+                self.store.save_person(pid, name, self.people[pid]["templates"], email, role, policy)
+
+    def set_policy(self, pid: str, role: str | None, policy: dict | None):
+        with self._lock:
+            p = self.people[pid]
+            p["role"], p["policy"] = role, policy
+            self._written[pid] = time.time()
+            self.save()
+            if self.store:
+                self.store.save_person(pid, p["name"], p["templates"], p.get("email"), role, policy)
 
     def delete(self, pid):
         with self._lock:

@@ -3,6 +3,7 @@ import json
 import logging
 import secrets
 import struct
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -10,8 +11,11 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from . import fusion, stepup
+import datetime as dt
+
+from . import fusion, policy, stepup
 from .audit import AuditLog
+from .connectivity import Connectivity
 from .pipeline import Pipeline
 from .providers.aws_email import SesMailer, mask
 
@@ -26,12 +30,50 @@ SESSION_TTL = 30.0
 async def lifespan(app: FastAPI):
     pipe = Pipeline()
     pipe.warmup()
+    cfg = pipe.cfg
+    probe = pipe.store.ping if (pipe.store and pipe.store.available) else None   # no central configured => standalone
+
+    net = Connectivity(probe, cfg["offline"]["check_interval_s"], cfg["offline"]["failures_to_trip"],
+                       on_reconnect=lambda: resync())
+    audit = AuditLog(store=pipe.store, is_offline=lambda: net.offline)
+    pipe.is_offline = lambda: net.offline
     state.update(
-        pipe=pipe, mailer=SesMailer(), sessions={}, otp=stepup.OtpProvider(), audit=AuditLog(store=pipe.store),
-        guard=stepup.AttemptGuard(**{k: pipe.cfg["stepup"][k] for k in ("max_attempts", "lockout_s")}),
+        pipe=pipe, mailer=SesMailer(), sessions={}, otp=stepup.OtpProvider(), audit=audit, net=net, clock_offset=None,
+        guard=stepup.AttemptGuard(**{k: cfg["stepup"][k] for k in ("max_attempts", "lockout_s")}),
     )
-    log.info("pipeline warm, ready")
+    net.start()
+    stop = threading.Event()
+    threading.Thread(target=maintenance, args=(stop,), daemon=True, name="maintenance").start()
+    log.info("pipeline warm, ready (mode=%s)", net.mode)
     yield
+    stop.set()
+    net.stop()
+
+
+def resync():
+    """On (re)connect: pull the latest gallery/policies, then push queued offline decisions."""
+    pipe: Pipeline = state["pipe"]
+    pipe.gallery.sync_from_store()
+    if pipe.aws:
+        pipe.aws.refresh_index()
+    n = state["audit"].flush()
+    log.info("resync done: %d queued decision(s) synced", n)
+
+
+def maintenance(stop: threading.Event):
+    last_pull = time.time()
+    while not stop.wait(10):
+        try:
+            net = state["net"]
+            if net.offline:
+                continue
+            if state["audit"].pending:
+                state["audit"].flush()
+            if time.time() - last_pull > 60:          # keep the offline cache (and revocations) fresh
+                state["pipe"].gallery.sync_from_store()
+                last_pull = time.time()
+        except Exception:  # noqa: BLE001
+            log.exception("maintenance error")
 
 
 app = FastAPI(title="HID Liveness Kiosk", lifespan=lifespan)
@@ -55,11 +97,13 @@ class SessionReq(BaseModel):
     claimed_id: str | None = None
     stepup: bool = False          # request a random active challenge
     client_id: str = "kiosk-1"
+    zone: str | None = None       # which door this kiosk guards
 
 
 @app.post("/api/session")
 def new_session(req: SessionReq):
     guard: stepup.AttemptGuard = state["guard"]
+    zone = check_zone(req.zone)
     key = req.claimed_id or req.client_id
     wait = guard.locked(key)
     if wait > 0:
@@ -70,7 +114,7 @@ def new_session(req: SessionReq):
     sid, nonce = secrets.token_urlsafe(12), secrets.token_urlsafe(16)
     chal = stepup.new_challenge() if req.stepup else None
     state["sessions"][sid] = dict(nonce=nonce, created=now, claimed_id=req.claimed_id, key=key,
-                                  challenge=chal, used=False)
+                                  challenge=chal, used=False, zone=zone)
     return {"session_id": sid, "nonce": nonce, "challenge": chal, "ttl_s": SESSION_TTL}
 
 
@@ -94,6 +138,10 @@ async def ws_enroll(ws: WebSocket):
             elif msg.get("text"):
                 d = json.loads(msg["text"])
                 if d.get("t") == "end":
+                    if state["net"].offline:
+                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "offline: enrolment needs the central server"})
+                        return
+                    role = d.get("role") if d.get("role") in pipe.cfg["policy"]["roles"] else None
                     good = [f for f in frames if f.good]
                     if len(good) < 3:
                         await ws.send_json({"t": "enrolled", "ok": False,
@@ -101,7 +149,7 @@ async def ws_enroll(ws: WebSocket):
                         return
                     best = sorted(good, key=lambda f: -f.quality["blur"])[:8]
                     embs = await loop.run_in_executor(pipe.pool, lambda: [pipe.engine.embed(f) for f in best])
-                    pipe.gallery.enroll(d["person_id"], d["name"], [e for e in embs if e is not None], (d.get("email") or "").strip() or None)
+                    pipe.gallery.enroll(d["person_id"], d["name"], [e for e in embs if e is not None], (d.get("email") or "").strip() or None, role)
                     aws_n = 0
                     if pipe.aws and pipe.aws.available:
                         aws_n = await loop.run_in_executor(pipe.pool, pipe.aws.enroll, d["person_id"],
@@ -155,13 +203,62 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
         return
 
 
+def check_zone(zone: str | None) -> str:
+    cfg = state["pipe"].cfg["policy"]
+    if zone is None:
+        return cfg["default_zone"]
+    if zone not in cfg["zones"]:
+        raise HTTPException(422, "unknown zone")
+    return zone
+
+
+def kiosk_now():
+    cfg = state["pipe"].cfg
+    base = policy.now_local(cfg)
+    off = state.get("clock_offset")
+    return base + off if off is not None else base
+
+
+def policy_gate(out: dict, person_id: str | None, zone: str | None, extra_ok: bool) -> dict:
+    """Context-aware access + offline fail-safe, applied to every ALLOW.
+
+    extra_ok = an additional verification (random challenge / OTP / AWS liveness) passed in this attempt.
+    """
+    pipe: Pipeline = state["pipe"]
+    cfg = pipe.cfg
+    offline = state["net"].offline
+    out["mode"] = "offline" if offline else "online"
+    if out.get("outcome") != fusion.ALLOW:
+        return out
+    if offline:                                   # an old cache must not be trusted indefinitely
+        age_h = (time.time() - (pipe.gallery.last_sync or 0)) / 3600
+        if age_h > cfg["offline"]["max_cache_age_h"]:
+            out.update(outcome=fusion.DENY, reasons=["offline:cache_stale"])
+            return out
+    person = pipe.gallery.people.get(person_id) if person_id else None
+    v = policy.evaluate(person, zone, kiosk_now(), cfg)
+    out["schedule"] = v.public()
+    if v.status in policy.DENY:
+        out.update(outcome=fusion.DENY, reasons=["schedule:" + v.reason])
+    elif v.status != "permit":                    # grace / exception / unknown => needs extra proof
+        if extra_ok:
+            out["reasons"] = list(out.get("reasons", [])) + ["schedule_exception_verified"]
+        else:
+            out.update(outcome=fusion.VERIFY, reasons=["schedule:" + v.reason], action="stepup")
+    if out["outcome"] == fusion.ALLOW and offline and cfg["offline"]["require_challenge"] and not extra_ok:
+        out.update(outcome=fusion.VERIFY, reasons=["offline:challenge_required"], action="stepup")
+    return out
+
+
 def finalize(out: dict, sess: dict, frames) -> dict:
-    """Apply step-up (random challenge) and the lockout policy on top of the raw decision."""
+    """Step-up (random challenge), the policy/offline gate, and the lockout policy on top of the raw decision."""
     guard: stepup.AttemptGuard = state["guard"]
     cfg = state["pipe"].cfg
+    chal_passed = False
     if sess["challenge"]:
         chal = stepup.check_challenge(frames, sess["challenge"])
         out["challenge"] = chal
+        chal_passed = bool(chal["passed"])
         lc, ic = cfg["liveness"], cfg["identity"]
         ident = out.get("identity") or {}
         ident_ok = ident.get("best", 0) >= ic["id_lo"] and not ident.get("error")
@@ -169,12 +266,11 @@ def finalize(out: dict, sess: dict, frames) -> dict:
         if (out["outcome"] == fusion.VERIFY and chal["passed"] and ident_ok and live_ok
                 and not out.get("signals_missing")):
             out.update(outcome=fusion.ALLOW, reasons=["stepup_challenge_passed"])
-            guard.reset(sess["key"])
-        elif out["outcome"] != fusion.ALLOW:
-            if guard.fail(sess["key"]):
-                out.update(outcome=fusion.DENY, reasons=out["reasons"] + ["stepup:locked_out"])
-        else:
-            guard.reset(sess["key"])
+    person_id = (out.get("identity") or {}).get("best_id")
+    out = policy_gate(out, person_id, sess.get("zone"), chal_passed)
+    if sess["challenge"] and out["outcome"] != fusion.ALLOW:
+        if guard.fail(sess["key"]):
+            out.update(outcome=fusion.DENY, reasons=out["reasons"] + ["stepup:locked_out"])
     elif out["outcome"] == fusion.ALLOW:
         guard.reset(sess["key"])
     return out
@@ -186,6 +282,8 @@ class OtpReq(BaseModel):
 
 @app.post("/api/otp/request")
 def otp_request(r: OtpReq):
+    if state["net"].offline:
+        raise HTTPException(503, "offline: emailed codes are unavailable")
     person = state["pipe"].gallery.people.get(r.person_id)
     if not person:
         raise HTTPException(404, "unknown person")
@@ -204,21 +302,32 @@ def otp_request(r: OtpReq):
 class OtpVerify(BaseModel):
     person_id: str
     code: str
+    zone: str | None = None
 
 
 @app.post("/api/otp/verify")
 def otp_verify(r: OtpVerify):
+    if state["net"].offline:
+        raise HTTPException(503, "offline: emailed codes are unavailable")
     ok = state["otp"].verify(r.person_id, r.code)
-    return {"outcome": fusion.ALLOW if ok else fusion.DENY, "reasons": ["otp_ok" if ok else "otp_failed"]}
+    out = {"outcome": fusion.ALLOW if ok else fusion.DENY, "reasons": ["otp_ok" if ok else "otp_failed"],
+           "identity": {"best_id": r.person_id}}
+    out = policy_gate(out, r.person_id, check_zone(r.zone), True)       # an OTP must not bypass the schedule
+    state["audit"].write("decision", r.person_id, out)
+    return out
 
 
 @app.get("/api/people")
 def people():
-    return [{"person_id": k, "name": v["name"], "has_email": bool(v.get("email"))} for k, v in state["pipe"].gallery.people.items()]
+    return [{"person_id": k, "name": v["name"], "has_email": bool(v.get("email")),
+             "role": v.get("role") or state["pipe"].cfg["policy"]["default_role"]}
+            for k, v in state["pipe"].gallery.people.items()]
 
 
 @app.delete("/api/people/{person_id}")
 def delete_person(person_id: str):
+    if state["net"].offline:
+        raise HTTPException(503, "offline: needs the central server")
     if person_id not in state["pipe"].gallery.people:
         raise HTTPException(404, "unknown person")
     state["pipe"].gallery.delete(person_id)
@@ -226,6 +335,102 @@ def delete_person(person_id: str):
         state["pipe"].aws.delete(person_id)
     state["audit"].write("delete_person", person_id, {"outcome": "DELETED"})
     return {"deleted": person_id}
+
+
+# ---------------- context-aware policy, offline mode and demo controls ----------------
+@app.get("/api/policy")
+def policy_info():
+    pol = state["pipe"].cfg["policy"]
+    roles = {k: {"windows": policy.describe(v.get("windows", [])), "zones": v.get("zones", []),
+                 "exception": bool(v.get("exception"))} for k, v in pol["roles"].items()}
+    return {"zones": pol["zones"], "default_zone": pol["default_zone"], "default_role": pol["default_role"],
+            "grace_minutes": pol["grace_minutes"], "roles": roles}
+
+
+@app.get("/api/status")
+def status():
+    pipe: Pipeline = state["pipe"]
+    net: Connectivity = state["net"]
+    audit: AuditLog = state["audit"]
+    now = kiosk_now()
+    last = pipe.gallery.last_sync
+    return {
+        "mode": net.mode, "simulated": net.simulated, "central_reachable": net.reachable,
+        "pending_sync": audit.pending, "last_flush": audit.last_flush, "last_flush_count": audit.last_flush_count,
+        "cache_age_h": None if last is None else round((time.time() - last) / 3600, 2),
+        "clock": {"now": now.strftime("%a %d %b %H:%M"), "demo": state.get("clock_offset") is not None},
+        "demo_controls": bool(pipe.cfg["policy"].get("allow_demo_clock")),
+    }
+
+
+class OfflineReq(BaseModel):
+    simulate: bool
+
+
+@app.post("/api/offline")
+def set_offline(r: OfflineReq):
+    if not state["pipe"].cfg["policy"].get("allow_demo_clock"):
+        raise HTTPException(403, "demo controls disabled")
+    state["net"].set_simulated(r.simulate)
+    state["audit"].write("mode_change", "kiosk", {"outcome": "OFFLINE" if r.simulate else "ONLINE"})
+    return status()
+
+
+class ClockReq(BaseModel):
+    preset: str = "live"
+
+
+def _next(base: dt.datetime, weekday: int, hh: int, mm: int) -> dt.datetime:
+    d = base + dt.timedelta(days=(weekday - base.weekday()) % 7)
+    t = d.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return t if t > base else t + dt.timedelta(days=7)
+
+
+@app.post("/api/demo/clock")
+def demo_clock(r: ClockReq):
+    cfg = state["pipe"].cfg
+    if not cfg["policy"].get("allow_demo_clock"):
+        raise HTTPException(403, "demo controls disabled")
+    real = policy.now_local(cfg)
+    presets = {
+        "weekday_day": lambda: _next(real, 0, 10, 0),      # next Monday 10:00
+        "weekday_grace": lambda: _next(real, 0, 20, 10),   # next Monday 20:10 (10 min after student hours)
+        "weekday_night": lambda: _next(real, 0, 23, 0),    # next Monday 23:00
+        "weekend": lambda: _next(real, 5, 11, 0),          # next Saturday 11:00
+    }
+    if r.preset == "live":
+        state["clock_offset"] = None
+    elif r.preset in presets:
+        state["clock_offset"] = presets[r.preset]() - real
+    else:
+        raise HTTPException(422, "unknown preset")
+    return status()
+
+
+class PolicyReq(BaseModel):
+    role: str | None = None
+    zones: list[str] | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+
+
+@app.put("/api/people/{person_id}/policy")
+def set_person_policy(person_id: str, r: PolicyReq):
+    pipe: Pipeline = state["pipe"]
+    if state["net"].offline:
+        raise HTTPException(503, "offline: needs the central server")
+    if person_id not in pipe.gallery.people:
+        raise HTTPException(404, "unknown person")
+    pol = pipe.cfg["policy"]
+    if r.role is not None and r.role not in pol["roles"]:
+        raise HTTPException(422, "unknown role")
+    bad = [z for z in (r.zones or []) if z != "*" and z not in pol["zones"]]
+    if bad:
+        raise HTTPException(422, "unknown zone: " + ",".join(bad))
+    over = {k: v for k, v in {"zones": r.zones, "valid_from": r.valid_from, "valid_to": r.valid_to}.items() if v}
+    pipe.gallery.set_policy(person_id, r.role, over or None)
+    state["audit"].write("policy_change", person_id, {"outcome": "UPDATED"})
+    return {"ok": True}
 
 
 # ---------------- AWS Rekognition Face Liveness (step-up) ----------------
@@ -245,11 +450,15 @@ def aws_config():
 class LvStart(BaseModel):
     claimed_id: str | None = None
     client_id: str = "kiosk-1"
+    zone: str | None = None
 
 
 @app.post("/api/liveness/session")
 def lv_session(r: LvStart):
     pipe: Pipeline = state["pipe"]
+    if state["net"].offline:
+        raise HTTPException(503, "offline: AWS liveness is unavailable")
+    zone = check_zone(r.zone)
     key = r.claimed_id or r.client_id
     wait = state["guard"].locked(key)
     if wait > 0:
@@ -264,7 +473,7 @@ def lv_session(r: LvStart):
     lv = state.setdefault("lv", {})
     for k in [k for k, v in lv.items() if now - v["created"] > LV_TTL]:
         lv.pop(k, None)
-    lv[sid] = dict(created=now, claimed_id=r.claimed_id, key=key, used=False)
+    lv[sid] = dict(created=now, claimed_id=r.claimed_id, key=key, used=False, zone=zone)
     return {"session_id": sid}
 
 
@@ -325,6 +534,7 @@ def lv_result(r: LvResult):
     guard.reset(sess["key"])
     out = {"outcome": fusion.ALLOW, "reasons": ["aws_liveness_passed", "live_and_identity_match"], "provider": "aws_face_liveness",
            "identity": {"best_id": ident["best_id"], "best": ident["best"], "mode": ident["mode"], "consistency": 1.0}, **info}
+    out = policy_gate(out, ident["best_id"], sess.get("zone"), True)      # schedule applies here too
     state["audit"].write("decision", ident["best_id"], out)
     return out
 
