@@ -14,6 +14,11 @@ Face liveness detection and authentication kiosk. Tells a live person from a pre
    evidence of life and no strongly negative check.
 5. **Step-up:** random active challenge, email OTP (SES), or AWS Rekognition Face Liveness; three failed
    attempts trigger a lockout.
+6. **Context-aware access:** every ALLOW is cross-checked with the campus access schedule (role, hours, door,
+   holidays): in schedule means ALLOW, just outside or a visitor means STEP-UP, outside or wrong door means DENY.
+7. **Offline fail-safe:** if central services are unreachable the kiosk never fails open. It switches to stricter
+   local checks with a mandatory challenge, caches only audit metadata (no raw biometrics) and syncs queued
+   decisions automatically on reconnect.
 
 ## Layout
 - `backend/`: FastAPI service (WebSocket streaming, decision pipeline, AWS providers)

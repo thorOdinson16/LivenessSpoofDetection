@@ -251,3 +251,46 @@ HIDHack/
 
 ### Open question
 Does the kiosk use a **badge or ID number** (1:1 match), **face only** (1:N lookup), or both? The design supports both. Knowing the scenario sets the identity thresholds.
+
+---
+
+## 10. Surprise challenge: secure access beyond liveness
+
+### 10.1 Context-aware access control
+A live, verified person is not automatically admitted: the match is cross-referenced with the **campus access
+schedule** (`backend/app/policy.py`, rules in `config/thresholds.yaml`). The server's own clock is used (never the
+kiosk's), in a fixed UTC offset.
+
+| Schedule status | Meaning | Outcome |
+|---|---|---|
+| `permit` | Inside an allowed window, door allowed for the role | ALLOW |
+| `grace` | Just outside a window (within `grace_minutes`) | STEP-UP VERIFICATION |
+| `exception` | Role that always needs extra proof (visitor) | STEP-UP VERIFICATION |
+| `unknown` | Person record or policy unreadable | STEP-UP (never ALLOW on its own) |
+| `outside` | Outside hours, campus closed, or access expired | DENY |
+| `zone_denied` | Role may not use this door | DENY |
+
+- Rules per role (hours, doors), with per-person overrides (doors, validity dates) and a campus closed-dates calendar.
+- The gate applies to **every** route to ALLOW: the biometric decision, a passed random challenge, an emailed code
+  and AWS Face Liveness. An OTP therefore cannot bypass the schedule.
+- Step-up verification resolves `grace` / `exception` cases; it can never override `outside` or `zone_denied`.
+- Spoof, identity and quality failures are decided first and are never softened by the schedule.
+
+### 10.2 Offline fail-safe mode
+"Central" = the AWS services (DynamoDB gallery and audit log, Rekognition, SES). The kiosk runs its own copy of the
+service (same code), so it keeps deciding when central is unreachable.
+
+- **Detection:** a monitor probes central every few seconds; consecutive failures trip OFFLINE, the first success
+  restores ONLINE and triggers a resync. A "simulate lost connection" switch exists for demos.
+- **Never fails open:** any error, timeout or missing check still caps at REQUEST_VERIFICATION. If the browser loses
+  contact with the kiosk service, the UI locks.
+- **Safe local flow while offline:** local liveness and identity only, thresholds raised (`id_hi_bonus`,
+  `live_hi_bonus`), and an **active challenge is required before ALLOW**. The schedule is still enforced from the
+  cached policy. Cached data older than `max_cache_age_h` forces DENY. Emailed codes, AWS liveness, enrolment and
+  deletion are paused.
+- **Minimum cache, no raw biometrics:** no images are ever stored. The offline cache is the gallery of face
+  *templates* (numeric vectors) needed for local matching, refreshed from central while online; people deleted
+  centrally are removed from the cache on the next sync (revocation).
+- **Audit while offline:** decision records (outcome, reasons, scores, schedule; no images, no templates) go to a local
+  append-only journal and an outbox. On reconnect the outbox is pushed to DynamoDB automatically. Each record has a
+  unique id used as the write key, so retries never duplicate, and the outbox survives restarts.
