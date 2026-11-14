@@ -294,3 +294,57 @@ service (same code), so it keeps deciding when central is unreachable.
 - **Audit while offline:** decision records (outcome, reasons, scores, schedule; no images, no templates) go to a local
   append-only journal and an outbox. On reconnect the outbox is pushed to DynamoDB automatically. Each record has a
   unique id used as the write key, so retries never duplicate, and the outbox survives restarts.
+
+---
+
+## 11. Measured findings (14 November 2026) and corrections
+
+These come from the frozen recordings (130 clips, 3 consenting people, laptop webcam, phone-photo and phone-video
+replays only; see `TRAINING_WORKLOG.md`, `eval/artifacts/iso_report.md`) and from timing runs. They are preliminary
+and descriptive; three people is not a basis for a generalisation, fairness or certification claim.
+
+### 11.1 Correction to section 2 (spoof coverage)
+Section 2 claims every spoof type is caught by at least two independent checks. **The recordings do not support
+that.** Per-check AUC (live vs attack, 96 usable clips): anti-spoof model 0.998, phone/screen finder 0.515,
+flat-surface test 0.561, screen-pattern test 0.500, natural motion 0.557. On this data the pretrained anti-spoof
+model carries almost the whole liveness decision; the four heuristic checks separate live from attack barely better
+than chance. They remain in the pipeline as vetoes and motion evidence, but should not be presented as independent
+defences. Printed photos and masks were not tested at all.
+
+### 11.2 Baseline accuracy (conditional liveness replay, identity assumed correct)
+| | Held-out person (p03) | All three people |
+|---|---|---|
+| Phone photo accepted (ALLOW) | 0 of 12 | 0 of 41 |
+| Phone video accepted (ALLOW) | 1 of 12 | 3 of 55 (5.5%) |
+| Live person: immediate ALLOW | 5 of 14 | 25 of 34 |
+| Live person: DENY | 0 of 14 | 0 of 34 |
+
+One phone-video replay was accepted for each of the three people, so replayed video is a genuine weakness of the
+passive one-second check (a replay contains real blinks and movement). Mitigations that exist: high-security doors
+always require an active random challenge, which a recorded video cannot follow; the lockout; the quality gate.
+Mitigation that does **not** exist: a random challenge on every entry, because it would not fit the two-second budget.
+
+### 11.3 Trained fusion (inactive)
+A logistic regression over the five signals, trained on one person and thresholded on another, was evaluated once on
+the held-out person: it accepted 0 attacks but allowed 0 of 14 live clips and denied 5. The baseline therefore stays.
+Likely contributing cause: four of the five inputs carry almost no signal (11.1). Nothing was tuned on the test person.
+
+### 11.4 Latency (first frame sent to decision received)
+- Local kiosk, 12-frame burst: median 1.83 s, worst 2.4 s over 10 runs, after fixing three causes:
+  (a) the optional Rekognition lookup could hold every decision until the 1.8 s deadline when the network was slow; it
+  now starts during capture and gets a 0.35 s grace, after which the local result stands (Rekognition can only hold an
+  ALLOW back, never grant one); (b) face models and the phone finder now run on the GPU when present (4 ms vs 35 ms
+  per frame); (c) the burst went from 16 back to 12 frames.
+- Cloud copy through CloudFront: the server finishes about 0.24 s after the last frame, but the burst has to be
+  uploaded over the venue's internet link, and measured end-to-end times were 3.4-6.2 s from this location.
+  **The 2-second requirement is therefore only met by the local kiosk**, which matches the edge/central design:
+  the laptop is the kiosk, AWS is the central side. The cloud URL is for HTTPS and phone demos.
+- Browser encoding time on a real camera was not re-measured after the changes.
+
+### 11.5 Additions adopted from a teammate's implementation
+Ideas ported (re-implemented, not copied) from the teammate's `hid-face-liveness` repository:
+tamper-evident hash-chained audit log (`/api/audit/verify`), refusal to enrol a face already enrolled under another
+ID, an admin access code on enrol/delete/policy/demo endpoints (`HID_ADMIN_CODE`), high-security doors that always
+need extra verification and are closed while offline, and the APCER/BPCER/ACER result layout with per-check AUC.
+Not adopted for lack of time: TOTP authenticator codes for offline step-up, occlusion detection, the separate admin
+console, in-browser face tracking.

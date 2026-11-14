@@ -44,5 +44,16 @@ system runs on the local models alone.
 `python backend/tests/e2e_ws.py` runs spoof scenarios against a running server.
 
 ## Status
-Thresholds are provisional until calibrated on recorded real and spoof clips. Per-spoof-type
-error rates (APCER / BPCER) have not been measured yet.
+Measured on 130 consented clips from 3 people (phone-photo and phone-video replays only; no printed photos or masks):
+phone photos 0 of 41 accepted, phone videos 3 of 55 accepted (5.5%), so replayed video is a real weakness of the
+passive one-second check. Only the pretrained anti-spoof model separates live from attack well; the heuristic checks
+barely do. A trained fusion model did worse than the hand-weighted baseline on the held-out person and stays
+inactive. The local kiosk decides in a median of 1.83 s; the cloud copy is slower because of upload time.
+Full numbers and caveats: [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) section 11 and `eval/artifacts/iso_report.md`
+(regenerate with `python eval/iso_report.py`). Thresholds are provisional.
+
+## Custom liveness fusion experiment
+A consented-recording workflow (recorder, feature extraction, train/validate/test split, held-out evaluation) and an
+optional learned fusion scorer live in `eval/`: see [eval/README.md](eval/README.md) for commands and limits and
+[TRAINING_WORKLOG.md](TRAINING_WORKLOG.md) for the full implementation and experiment log. The trained model is
+inactive; enable it only with `HID_FUSION_MODEL` after reading the evaluation caveats.
