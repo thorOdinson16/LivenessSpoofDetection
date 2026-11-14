@@ -55,7 +55,7 @@ export default function AwsLiveness({ claimed, zone, theme, onDone, onCancel }) 
         {!err && !sid && <p className="hint">Starting a secure session…</p>}
         {checking && <p className="hint">Checking result…</p>}
         {sid && !checking && (
-          <ThemeProvider theme={{ name: 'hid' }} colorMode={theme}>
+          <ThemeProvider theme={{ name: 'liveness' }} colorMode={theme}>
             <FaceLivenessDetector
               sessionId={sid}
               region={cfg.region}
