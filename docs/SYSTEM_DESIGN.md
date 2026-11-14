@@ -2,6 +2,13 @@
 
 **Challenge:** "Can You Spot a Spoof?": tell a live person from a presentation attack (printed photo, screen replay, video replay, mask), verify identity, and decide ALLOW / REQUEST VERIFICATION / DENY within 2 seconds.
 
+> **Read this first.** Sections 0-9 are the original design written before anything was built. Later sections record what was
+> actually built and measured, and **where they disagree the later section wins**:
+> - Section 2's claim that every spoof type is caught by at least two independent checks is **not supported** by the data (see 11.1);
+>   only the anti-spoof model separates live from attack, and ALLOW now gates on it (11.6).
+> - Section 3's timing budget is replaced by measured latency (11.4): the 2 s target is met by the local kiosk, not the cloud copy.
+> - Section 4's fusion is now gate-first (11.6); sections 10 and 12 describe the schedule, offline mode and step-up as built.
+
 ## 0. What "rock solid" means here
 
 No liveness system is perfectly error-proof, so this design aims for four things:
@@ -378,3 +385,39 @@ blink prompt; the kiosk does), and 4 scored below the gate: only 6 of p03's 10 u
 for the other two people. A threshold set on two people therefore did not fully generalise to a third. It was deliberately
 **not** retuned on p03; it needs data from further people before it is trusted. Printed photos and masks remain untested, and
 the random-challenge step-up path (which does not apply this gate) has no recorded accuracy data.
+
+---
+
+## 12. Step-up, admin view and consolidation (as built)
+
+### 12.1 Step-up verification
+A code is never enough on its own. When a face attempt matches a person but needs more proof (low liveness confidence, no
+blink, a high-security door, a schedule grace period, offline mode), the server opens a short-lived (120 s) step-up for that
+person **at that door**. Emailed and authenticator-app codes are accepted only inside such a step-up, the door is taken from
+the face attempt (the client cannot switch doors), the step-up is consumed on success, and three wrong codes lock the person
+out for a minute. This closes the earlier gap where an emailed code could grant access without any face attempt. A code
+still passes through the schedule gate, so it cannot open a door outside the person's hours.
+
+- **Authenticator app (TOTP, RFC 6238)**: standard library only, checked against the RFC reference vectors, +/-30 s clock skew,
+  single use per time step. It needs no network, so it is the offline second factor. The secret is encrypted at rest like the
+  face templates and is shown once as a QR code when an admin sets it up.
+- **Random challenge**: two random actions from {turn left, turn right, blink twice}, with a 3-2-1 countdown cue and 3 s to act
+  (cue pattern adapted from the teammate's kiosk). Its accuracy has not been measured; no challenge-phase recordings exist.
+- **Emailed code (SES)** and **AWS Rekognition Face Liveness** remain, and are paused while offline.
+- Face-only (1:N) lookups work too: codes are tied to the person the face check identified, not to a dropdown choice.
+
+### 12.2 Admin view
+Admin-only (admin code, lockout): the **People** tab lists enrolled people with role, door overrides, access validity dates and
+authenticator status; an admin can change role, doors and dates, set up or reset an authenticator (QR shown once) or delete a
+person everywhere. The **Audit** tab shows recent decisions (metadata only) and verifies the hash chain. Secrets and templates
+are never returned by any admin endpoint. Edits that need the central server are paused while offline.
+
+### 12.3 Consolidation
+Documents moved under `docs/`; the two checks that did not help (flatness by optical flow, screen pattern/glare) moved to
+`backend/app/signals/experimental/` as inactive reference code; one README describes the system as built; `.env.example`
+lists every setting; `python deploy/deploy_aws.py update` ships new code to a running server.
+
+### 12.4 Still open
+More people are needed to re-check the 0.95 anti-spoof gate; printed photos and masks are untested; the step-up challenge and
+a genuine network cut have no measurements; the UI was built and compiled but not visually checked on a real camera in this
+round; local AWS credentials are temporary and expire.

@@ -1,6 +1,6 @@
 """Deploy the kiosk to EC2 behind CloudFront (free HTTPS). Idempotent-ish; state in deploy/state.json.
 
-Usage (from the project root):  python deploy/deploy_aws.py up      |      python deploy/deploy_aws.py down
+Usage (from the project root):  python deploy/deploy_aws.py up | update | down
 Reads AWS credentials from the project .env via backend/app/config.py (never printed).
 """
 import io
@@ -155,5 +155,30 @@ def down():
     print("S3 bucket, IAM role and security group were left in place (free); remove them manually if desired.")
 
 
+def update():
+    """Ship the current code and frontend build to the running server and restart it. Environment settings (admin code,
+    data key, SES sender) are left as they are. Run `npm run build` in frontend/ first."""
+    import time
+    s = load()
+    if not s.get("instance_id"):
+        sys.exit("Nothing deployed yet: run `python deploy/deploy_aws.py up` first.")
+    s3.put_object(Bucket=s["bucket"], Key="bundle.tar.gz", Body=make_bundle())
+    ssm = boto3.client("ssm", region_name=R)
+    cmds = [
+        "cd /opt/hid && /opt/hid/venv/bin/python -c \"import boto3;boto3.client('s3',region_name='%s').download_file('%s','bundle.tar.gz','bundle.tar.gz')\"" % (R, s["bucket"]),
+        "rm -rf backend/static backend/app && tar xzf bundle.tar.gz backend/static backend/app backend/config/thresholds.yaml backend/requirements-prod.txt",
+        "/opt/hid/venv/bin/pip install -q -r backend/requirements-prod.txt 2>&1 | tail -1",
+        "systemctl restart hid.service", "sleep 3", "systemctl is-active hid.service"]
+    cid = ssm.send_command(InstanceIds=[s["instance_id"]], DocumentName="AWS-RunShellScript", Parameters={"commands": cmds}, TimeoutSeconds=600)["Command"]["CommandId"]
+    for _ in range(120):
+        time.sleep(3)
+        r = ssm.get_command_invocation(CommandId=cid, InstanceId=s["instance_id"])
+        if r["Status"] not in ("Pending", "InProgress", "Delayed"):
+            out = " ".join(r["StandardOutputContent"].split())[-40:]
+            print("update:", r["Status"], "|", out, "|", r["StandardErrorContent"].strip()[:200])
+            return
+    print("update: still running; check the instance with SSM")
+
+
 if __name__ == "__main__":
-    {"up": up, "down": down}[sys.argv[1]]()
+    {"up": up, "down": down, "update": update}[sys.argv[1]]()

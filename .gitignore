@@ -24,3 +24,6 @@ __pycache__/
 eval/data/
 eval/artifacts/
 backend/config/trained_fusion.json
+
+# keep the template, ignore real env files
+!.env.example

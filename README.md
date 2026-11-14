@@ -1,59 +1,97 @@
 # Liveness Spoof Detection: HID Hackathon
 
-Face liveness detection and authentication kiosk. Tells a live person from a presentation attack
-(printed photo, screen replay, video replay, mask), verifies identity, and returns
-**ALLOW / REQUEST VERIFICATION / DENY** within 2 seconds. See [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md).
+A face-access kiosk that decides **ALLOW / REQUEST VERIFICATION / DENY** in about two seconds. It checks that a live
+person is present (not a photo or a replayed video), that they are who they claim to be, and that they are allowed
+through *this* door *now*. It keeps working, safely, when the network drops.
 
-## How it decides
-1. **Quality gate:** one face, size, blur, brightness, head angle (failure means recapture, never a false DENY).
-2. **Liveness checks, run in parallel:** MiniFASNet anti-spoof model, YOLO phone/screen finder,
-   flat-surface (homography) test, screen-pattern (moire) test, blink and head-motion evidence.
-3. **Identity:** ArcFace embeddings against the enrolled gallery (1:1 with a badge ID, or 1:N face-only),
-   cross-checked with AWS Rekognition when available.
-4. **Fail-safe fusion:** any error, timeout or missing check can never produce ALLOW; ALLOW needs positive
-   evidence of life and no strongly negative check.
-5. **Step-up:** random active challenge, email OTP (SES), or AWS Rekognition Face Liveness; three failed
-   attempts trigger a lockout.
-6. **Context-aware access:** every ALLOW is cross-checked with the campus access schedule (role, hours, door,
-   holidays): in schedule means ALLOW, just outside or a visitor means STEP-UP, outside or wrong door means DENY.
-7. **Offline fail-safe:** if central services are unreachable the kiosk never fails open. It switches to stricter
-   local checks with a mandatory challenge, caches only audit metadata (no raw biometrics) and syncs queued
-   decisions automatically on reconnect.
+Built for the HID University Hackathon (Bangalore, 14 November 2026) with AWS. The challenge brief is in
+[docs/challenge](docs/challenge/); the full design and every measured result is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 
-## Layout
-- `backend/`: FastAPI service (WebSocket streaming, decision pipeline, AWS providers)
-- `frontend/`: React kiosk UI (light/dark themes)
-- `deploy/`: EC2 + CloudFront (HTTPS) deployment scripts
-- `eval/`: evaluation tooling (planned)
+## Honest status
 
-## Run locally
+| | |
+|---|---|
+| **Replayed phone photo/video** | 0 of 96 accepted across 3 recorded people (including 1 held-out), after the anti-spoof gate. Before it, 3 of 55 videos got in. |
+| **The cost** | Real people get an immediate ALLOW for 20 of 20 clips for two people but only 2 of 14 for the third; the rest are asked for one more step. The 0.95 gate needs more people before it is trusted. |
+| **Not tested** | Printed photos, masks, more than 3 people, other cameras, the random-challenge step-up's accuracy, a real network cut. |
+| **Speed** | Local kiosk: median 1.83 s first frame to decision (worst 2.4 s over 10 runs). The cloud copy is slower from this location because of upload time, so the 2 s target is met by the local kiosk. |
+
+These are small, descriptive numbers, not certified error rates. See SYSTEM_DESIGN section 11.
+
+## How a decision is made
+
+1. **Capture**: a ~0.8 s, 12-frame burst streamed over a WebSocket and analysed while it is still being captured.
+2. **Quality gate**: one face, size, blur, light, pose. Failure means "recapture", never a false DENY.
+3. **Liveness**: the pretrained MiniFASNet anti-spoof model is a **gate** (needs 0.95 to ALLOW; on our recordings it is the
+   only check that separates live from attack). Phone/screen finder, flat-surface test, screen-pattern test and
+   blink/head-motion act as vetoes and motion evidence. A frozen or injected video is denied.
+4. **Identity**: ArcFace against the enrolled gallery (1:1 with a chosen ID, or 1:N face-only), cross-checked with Amazon
+   Rekognition when reachable (it can hold an ALLOW back, never grant one).
+5. **Fail-safe fusion**: an error, a timeout or a missing check can never produce ALLOW.
+6. **Campus schedule**: every ALLOW is checked against the person's role, the door, the hours, closed dates and their
+   validity dates. In schedule: ALLOW. Just outside or a visitor: STEP-UP. Outside or wrong door: DENY.
+   High-security doors (lab, server room) always need extra verification.
+7. **Step-up** (a code only works right after a face attempt that matched that person, for that door):
+   a random head-turn/blink challenge with a 3-2-1 cue, an **authenticator-app code** (works with no network), an emailed
+   code (SES), or AWS Rekognition Face Liveness. Three failures lock the person out for a minute.
+
+### Offline fail-safe
+If the central AWS services are unreachable the kiosk never fails open: stricter local thresholds, an authenticator code
+or challenge before entry, high-security doors closed, no emailed codes or enrolment, and cached data older than 24 h is
+refused. Decisions are queued without any images and synced to DynamoDB automatically (once each) on reconnect.
+
+## Security model
+- **Face templates are encrypted at rest** (Fernet) in the local cache and in DynamoDB; the key comes from
+  `HID_DATA_KEY` (or Windows DPAPI). No camera images are ever stored by the kiosk.
+- **Audit log is hash-chained** and metadata-only; the Audit tab verifies the chain. Edits and deletions are detected.
+- **Admin actions** (enrol, delete, edit roles/doors, authenticator setup, demo controls) need `HID_ADMIN_CODE`, with a lockout.
+- Enrolment refuses a face that is already enrolled under another ID. Session tokens are single-use.
+- S3 holds only the deployment bundle (public access blocked, AES-256). Rekognition keeps feature vectors, not photos.
+- Known gaps: demo controls are open to anyone holding the admin code; recorded test clips under `eval/data/` are plain
+  images (local, gitignored, to be deleted at event end); the cloud URL is not otherwise access-restricted.
+
+## Run it
+
 ```bash
-cd backend
-pip install -r requirements.txt        # download model weights first, see models/README.md
-python run.py                          # http://localhost:8077
+cp .env.example .env                      # fill in the secrets; AWS values are optional (standalone mode without them)
+pip install -r backend/requirements.txt   # then add model weights: see backend/models/README.md
+python backend/run.py                     # kiosk API on http://localhost:8077
 
-cd frontend
-npm install
-npm run dev                            # http://localhost:5173 (proxies to the backend)
+cd frontend && npm install && npm run dev # UI on http://localhost:5173 (proxies to the API)
 ```
-AWS credentials and `HID_SES_SENDER` (a verified SES sender address) are read from a `.env` in the project root (never committed). Without AWS the
-system runs on the local models alone.
+Open the page, enter the admin code in the **Admin and audit** card, then **Enrol** yourself. The **People** tab edits
+roles, doors, validity dates and authenticators; **Audit** shows recent decisions and the chain check. A GPU is used for
+face models and the phone finder when present (about 8x faster); the CPU path works everywhere.
 
-## Tests
-`pytest backend/tests` (the smoke test needs a face photo at `backend/tests/selfie.jpeg`);
-`python backend/tests/e2e_ws.py` runs spoof scenarios against a running server.
+Tests: `python -m pytest backend/tests -q` (no models or AWS needed except the smoke test, which needs a face photo at
+`backend/tests/selfie.jpeg`). `python backend/tests/e2e_ws.py` runs spoof scenarios against a running server.
 
-## Status
-Measured on 130 consented clips from 3 people (phone-photo and phone-video replays only; no printed photos or masks).
-The pretrained anti-spoof model is the only check that separates live from attack well, so ALLOW now requires its score
-to reach 0.95 (set from two people): no phone replay was accepted for any of the three people (0 of 96), including the
-held-out one. The cost is friction: real people got an immediate ALLOW in 20 of 20 clips for two people but only 2 of 14
-for the third, so that threshold does not generalise well yet and needs more people. The local kiosk decides in a median
-of 1.83 s; the cloud copy is slower because of upload time. Details and caveats: [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md)
-section 11 and `eval/artifacts/iso_report.md` (regenerate with `python eval/iso_report.py`). Thresholds are provisional.
+## Deploy to AWS
+```bash
+cd frontend && npm run build && cd ..
+python deploy/deploy_aws.py up        # EC2 + CloudFront (HTTPS) + least-privilege role; prints the https URL
+python deploy/deploy_aws.py update    # ship new code to the running server
+python deploy/deploy_aws.py down      # terminate the instance and disable CloudFront
+```
+The instance costs roughly $0.18/hour while running. Use the cloud URL for HTTPS and phone demos; run the 2-second demo and the
+offline demo from the local kiosk with AWS as the central side.
 
-## Custom liveness fusion experiment
-A consented-recording workflow (recorder, feature extraction, train/validate/test split, held-out evaluation) and an
-optional learned fusion scorer live in `eval/`: see [eval/README.md](eval/README.md) for commands and limits and
-[TRAINING_WORKLOG.md](TRAINING_WORKLOG.md) for the full implementation and experiment log. The trained model is
-inactive; enable it only with `HID_FUSION_MODEL` after reading the evaluation caveats.
+## Repository map
+| Path | What |
+|---|---|
+| `backend/app/` | FastAPI service: `pipeline.py` (decision pipeline), `fusion.py`, `policy.py` (schedule), `stepup.py`, `totp.py`, `identity.py`, `vault.py`, `audit.py`, `connectivity.py`, `providers/` (AWS), `signals/` (liveness checks) |
+| `backend/config/thresholds.yaml` | Every threshold and the campus schedule |
+| `frontend/src/` | React kiosk UI: verify, enrol, People, Audit, step-up cue, AWS liveness widget |
+| `eval/` | Consented-recording workflow, train/evaluate scripts, ISO-style results (`iso_report.py`), signal experiments |
+| `deploy/` | EC2 + CloudFront deployment |
+| `docs/` | Design and measurements ([SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md)), the [training worklog](docs/TRAINING_WORKLOG.md), history |
+
+`eval/` also holds an optional learned fusion model (`HID_FUSION_MODEL`), which did worse than the hand-built baseline on the
+held-out person and stays off. Recordings and derived data are gitignored and must be deleted when the event ends.
+
+## Credits and licences
+- Ideas ported (re-implemented) from a teammate's kiosk, [AGB2210/hid-face-liveness](https://github.com/AGB2210/hid-face-liveness):
+  hash-chained audit, duplicate-face refusal, admin gate, high-security doors, encryption at rest, authenticator-app step-up,
+  the countdown cue and the ISO-style results layout. Their screen-pattern and flatness checks were tested and not adopted.
+- Recording and training workflow built with Codex. Local models: MiniFASNet (Apache-2.0), YOLOv8n (AGPL-3.0),
+  InsightFace buffalo models (**non-commercial research use only**). Weights are not committed.

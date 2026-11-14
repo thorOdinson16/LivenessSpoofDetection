@@ -133,3 +133,8 @@ agreement. No cleanup is performed automatically during this task.
 `python eval/iso_report.py` replays the baseline decision over the frozen clips and writes
 `eval/artifacts/iso_report.md`: APCER per attack type, BPCER, ACER, live friction, and a per-check AUC, with
 95% Wilson intervals. It changes no threshold and is descriptive only.
+
+
+## Signal experiments
+
+`python eval/candidate_signals.py` (with `PYTHONPATH=backend`) compares candidate liveness checks on the **train and validation people only**; the held-out person is excluded unless `--include-test` is passed after the decision rule is frozen. Its result for the teammate's flatness, screen-pattern and glare checks is in docs/SYSTEM_DESIGN.md section 11.6.
