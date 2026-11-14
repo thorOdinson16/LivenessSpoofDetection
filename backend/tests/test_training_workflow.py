@@ -133,7 +133,7 @@ def test_trained_score_cannot_bypass_existing_guards(fault):
 
 
 def test_broken_requested_artifact_caps_allow(monkeypatch, tmp_path):
-    monkeypatch.setenv("HID_FUSION_MODEL", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("LIVENESS_FUSION_MODEL", str(tmp_path / "missing.json"))
     c = load_thresholds()
     assert c["_learned_error"] is True
     identity = dict(best=1, second=0, mode="1:1", consistency=1)
@@ -155,7 +155,7 @@ def test_runtime_activation_requires_matching_extractor(monkeypatch, tmp_path):
     model = fit(rows(), cfg(), "synthetic")
     path = tmp_path / "model.json"
     path.write_text(json.dumps(model))
-    monkeypatch.setenv("HID_FUSION_MODEL", str(path))
+    monkeypatch.setenv("LIVENESS_FUSION_MODEL", str(path))
     monkeypatch.setattr(learned, "extractor_fingerprint", lambda: "synthetic-test-only")
     c = load_thresholds()
     assert c["_learned_model"]["schema"] == SCHEMA

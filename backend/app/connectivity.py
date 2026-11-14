@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Callable
 
-log = logging.getLogger("hid.net")
+log = logging.getLogger("liveness.net")
 
 
 class Connectivity:

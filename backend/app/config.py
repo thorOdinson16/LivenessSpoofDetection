@@ -27,7 +27,7 @@ def load_thresholds(path: Path | None = None) -> dict:
                 cfg[k].update(v)
             else:
                 cfg[k] = v
-    model_path = os.environ.get("HID_FUSION_MODEL") if path is None else None
+    model_path = os.environ.get("LIVENESS_FUSION_MODEL") if path is None else None
     if model_path:
         from .learned_fusion import extractor_fingerprint, load_model
         try:
@@ -39,5 +39,5 @@ def load_thresholds(path: Path | None = None) -> dict:
         except Exception:
             # Explicit activation with a broken artifact must NEVER silently fail open.
             cfg["_learned_error"] = True
-            logging.getLogger("hid.config").error("Requested trained fusion model is invalid; automatic ALLOW disabled")
+            logging.getLogger("liveness.config").error("Requested trained fusion model is invalid; automatic ALLOW disabled")
     return cfg

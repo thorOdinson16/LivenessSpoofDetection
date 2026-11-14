@@ -46,7 +46,7 @@ def verify(secret: str, code: str, now: float | None = None, window: int = 1, la
     return None
 
 
-def provisioning_uri(secret: str, account: str, issuer: str = "HID Liveness Kiosk") -> str:
+def provisioning_uri(secret: str, account: str, issuer: str = "Liveness Kiosk") -> str:
     label = urllib.parse.quote(f"{issuer}:{account}")
     q = urllib.parse.urlencode({"secret": secret, "issuer": issuer, "algorithm": "SHA1", "digits": DIGITS, "period": STEP})
     return f"otpauth://totp/{label}?{q}"

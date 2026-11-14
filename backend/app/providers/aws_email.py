@@ -5,8 +5,8 @@ import os
 import boto3
 from botocore.config import Config
 
-log = logging.getLogger("hid.aws")
-SENDER = os.environ.get("HID_SES_SENDER", "")  # a verified SES identity, set in .env
+log = logging.getLogger("liveness.aws")
+SENDER = os.environ.get("LIVENESS_SES_SENDER", "")  # a verified SES identity, set in .env
 NL = chr(10)
 
 
@@ -34,7 +34,7 @@ class SesMailer:
         body = NL.join([
             f"Hi {name},",
             "",
-            f"Your HID verification code is {code}.",
+            f"Your verification code is {code}.",
             "It expires in 5 minutes. If you did not request it, ignore this email.",
         ])
         try:
@@ -42,7 +42,7 @@ class SesMailer:
                 Source=SENDER,
                 Destination={"ToAddresses": [to]},
                 Message={
-                    "Subject": {"Data": "Your HID access verification code"},
+                    "Subject": {"Data": "Your access verification code"},
                     "Body": {"Text": {"Data": body}},
                 },
             )

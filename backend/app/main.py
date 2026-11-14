@@ -23,13 +23,13 @@ from .pipeline import Pipeline
 from .providers.aws_email import SesMailer, mask
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-log = logging.getLogger("hid.api")
+log = logging.getLogger("liveness.api")
 
 state: dict = {}
 SESSION_TTL = 30.0
 
-# Admin endpoints (enrol, delete, policy edits, demo controls) need HID_ADMIN_CODE when it is set.
-ADMIN_CODE = os.environ.get("HID_ADMIN_CODE", "")
+# Admin endpoints (enrol, delete, policy edits, demo controls) need LIVENESS_ADMIN_CODE when it is set.
+ADMIN_CODE = os.environ.get("LIVENESS_ADMIN_CODE", "")
 admin_guard = stepup.AttemptGuard(5, 60)          # 5 wrong codes => 60 s lockout
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
@@ -102,7 +102,7 @@ def maintenance(stop: threading.Event):
             log.exception("maintenance error")
 
 
-app = FastAPI(title="HID Liveness Kiosk", lifespan=lifespan)
+app = FastAPI(title="Liveness Kiosk", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 

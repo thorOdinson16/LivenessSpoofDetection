@@ -103,7 +103,7 @@ With only one held-out person, any improvement is preliminary.
 If evidence supports a local trial, explicitly set an absolute artifact path and restart the backend:
 
 ```powershell
-$env:HID_FUSION_MODEL = (Resolve-Path eval/artifacts/fusion_candidate.json).Path
+$env:LIVENESS_FUSION_MODEL = (Resolve-Path eval/artifacts/fusion_candidate.json).Path
 python backend/run.py
 ```
 
@@ -117,12 +117,12 @@ listed in the worklog are not fixed by training. Runtime activation is not proof
 Rollback in the shell used to start the backend, then restart:
 
 ```powershell
-Remove-Item Env:HID_FUSION_MODEL -ErrorAction SilentlyContinue
+Remove-Item Env:LIVENESS_FUSION_MODEL -ErrorAction SilentlyContinue
 ```
 
 ## Retention
 
-Keep data local and access limited. After the event, delete `eval/data/` (JPEGs, metadata and derived
+Keep data local and access limited. When finished, delete `eval/data/` (JPEGs, metadata and derived
 features), `eval/artifacts/` (trained model and participant-labelled reports), and any copies/exports.
 These tools do not implement scheduled deletion. Retaining an artifact instead requires separate
 agreement. No cleanup is performed automatically during this task.

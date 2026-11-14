@@ -1,6 +1,6 @@
 #!/bin/bash
 # EC2 bootstrap: installs the kiosk backend, pulls the code bundle from S3 and runs it as a service.
-exec > /var/log/hid-bootstrap.log 2>&1
+exec > /var/log/liveness-bootstrap.log 2>&1
 set -x
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
@@ -20,17 +20,17 @@ tar xzf bundle.tar.gz
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r backend/requirements-prod.txt
 
-cat > /etc/systemd/system/hid.service <<'UNIT'
+cat > /etc/systemd/system/liveness.service <<'UNIT'
 [Unit]
-Description=HID liveness kiosk
+Description=Liveness kiosk
 After=network-online.target
 
 [Service]
 WorkingDirectory=/opt/hid/backend
 Environment=AWS_DEFAULT_REGION=__REGION__
-Environment=HID_SES_SENDER=__SENDER__
-Environment=HID_ADMIN_CODE=__ADMIN_CODE__
-Environment=HID_DATA_KEY=__DATA_KEY__
+Environment=LIVENESS_SES_SENDER=__SENDER__
+Environment=LIVENESS_ADMIN_CODE=__ADMIN_CODE__
+Environment=LIVENESS_DATA_KEY=__DATA_KEY__
 Environment=OMP_NUM_THREADS=4
 ExecStart=/opt/hid/venv/bin/python run.py
 Restart=always
@@ -40,5 +40,5 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now hid.service
+systemctl enable --now liveness.service
 echo BOOTSTRAP_DONE

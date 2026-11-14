@@ -1,5 +1,5 @@
 {
-  "name": "hid-liveness-kiosk",
+  "name": "liveness-kiosk",
   "private": true,
   "version": "0.1.0",
   "type": "module",

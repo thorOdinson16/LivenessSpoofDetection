@@ -39,7 +39,7 @@ export default function App() {
   const [pol, setPol] = useState(null);
   const [net, setNet] = useState(null);
   const [linkLost, setLinkLost] = useState(false);
-  const [adminCode, setAdminCode] = useState(() => { try { return sessionStorage.getItem('hid-admin') || ''; } catch { return ''; } });
+  const [adminCode, setAdminCode] = useState(() => { try { return sessionStorage.getItem('liveness-admin') || ''; } catch { return ''; } });
   const [adminInput, setAdminInput] = useState('');
   const [adminOk, setAdminOk] = useState(false);
   const [adminMsg, setAdminMsg] = useState('');
@@ -52,12 +52,12 @@ export default function App() {
   const [otpInfo, setOtpInfo] = useState(null);
   const [health, setHealth] = useState(null);
   const [theme, setTheme] = useState(() => {
-    try { return localStorage.getItem('hid-theme') || 'light'; } catch { return 'light'; }
+    try { return localStorage.getItem('liveness-theme') || 'light'; } catch { return 'light'; }
   });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    try { localStorage.setItem('hid-theme', theme); } catch { /* storage unavailable */ }
+    try { localStorage.setItem('liveness-theme', theme); } catch { /* storage unavailable */ }
   }, [theme]);
 
   const loadPeople = useCallback(() => fetch('/api/people').then((r) => r.json()).then(setPeople).catch(() => {}), []);
@@ -114,7 +114,7 @@ export default function App() {
     const r = await fetch('/api/admin/check', { method: 'POST', headers: { 'X-Admin-Code': code } });
     if (r.ok) {
       setAdminCode(code); setAdminOk(true); setAdminMsg('');
-      try { sessionStorage.setItem('hid-admin', code); } catch { /* ignore */ }
+      try { sessionStorage.setItem('liveness-admin', code); } catch { /* ignore */ }
     } else {
       setAdminOk(false); setAdminMsg(r.status === 429 ? 'Too many wrong codes: wait a minute.' : 'Wrong admin code.');
     }
@@ -250,7 +250,7 @@ export default function App() {
     <div className="app">
       <header className="top">
         <div className="brand">
-          <span className="mark">HID</span>
+          <span className="mark">LV</span>
           <span className="divider" />
           <span className="title">Liveness Check</span>
         </div>

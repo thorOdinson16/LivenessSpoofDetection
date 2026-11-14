@@ -47,12 +47,12 @@
   live denial and non-ALLOW rates, verification rate, approximate Wilson upper bounds, explicitly untested
   scenarios, JSON + Markdown reports, and timing scope labels. Identity is assumed correct in this replay:
   this is conditional liveness evaluation, not end-to-end access-system validation.
-- Added optional `HID_FUSION_MODEL` startup loading. Unset means the existing baseline is used.
+- Added optional `LIVENESS_FUSION_MODEL` startup loading. Unset means the existing baseline is used.
   Explicitly requested invalid/incompatible models cap decisions instead of silently falling back to ALLOW.
   Existing quality/spoof/identity/motion/missing-signal guards and policy/offline gates remain in place.
   No artifact has been enabled. `/health` now reports baseline/trained/invalid fusion status.
 - Added `eval/README.md`: recording protocol, commands, evaluation limitations, optional activation/rollback,
-  and event-end data-retention instructions. Added links from the project README.
+  and end-of-project data-retention instructions. Added links from the project README.
 - Ignored `eval/data/`, `eval/artifacts/` and the optional backend trained artifact in git.
 - Added `eval/requirements.txt` pinning the already-installed scikit-learn 1.7.2 for training only.
   No package installation was needed; production inference does not require sklearn.
@@ -78,7 +78,7 @@
 - Attempted browser visual inspection using the computer-use tool. Its browser access host is unavailable.
   No visual browser/camera flow has been verified; this limitation is explicit. HTTP and JS checks are complete.
 
-## Local process and operator handoff
+## Local process and operator notes
 
 - Started the recorder hidden with Python, PID **11200**, listening on loopback port **8078**.
 - URL: **http://localhost:8078**. Nothing records until the operator enables the camera and clicks Record.
@@ -100,7 +100,7 @@
 6. Broader people/devices, printed attacks, masks, calibration and real outage validation remain future work.
 
 The current tools do not automatically retrain, watch private recordings or enable/deploy a candidate.
-Recordings and derived artifacts require event-end cleanup; no scheduled deletion job was installed.
+Recordings and derived artifacts require end-of-project cleanup; no scheduled deletion job was installed.
 
 ## References checked
 
@@ -112,7 +112,7 @@ Recordings and derived artifacts require event-end cleanup; no scheduled deletio
 **No participant-trained production model, accuracy results or promotion decision yet.** Synthetic software tests must never be presented as biometric performance. Collection is the next dependency.
 
 ## User-requested recording restart
-Moved the two initial clips into a local gitignored restart backup under eval/data/. They are excluded from extraction/training. No clips were permanently deleted. Recorder counts were checked after the move. Backup recordings remain subject to event-end cleanup.
+Moved the two initial clips into a local gitignored restart backup under eval/data/. They are excluded from extraction/training. No clips were permanently deleted. Recorder counts were checked after the move. Backup recordings remain subject to end-of-project cleanup.
 
 ## First participant capture review
 Checked 30 consent-confirmed p01/train clips: 10 live, 10 phone-photo, 10 phone-video; 16 frames each, unique contents, capture spans 990-1005 ms. Ran real feature extraction locally on all 30; per-clip signal runtime is offline extraction, not end-to-end latency.
@@ -167,5 +167,5 @@ Checked 3 newest clips and merged features. All active metadata now has a valida
 ## Last p03 video check and dataset readiness
 Newest clip results: [{"clip_id": "c015a3d461864fa6972eb338bca3354b", "quality_ok": true, "good_frames": 16, "reasons": {}}]. All active clips now have validated features. Counts: [{"participant": "p01", "split": "train", "scenario": "live", "checked": 10, "usable": 10, "remaining_to_10": 0}, {"participant": "p01", "split": "train", "scenario": "phone_photo", "checked": 19, "usable": 14, "remaining_to_10": 0}, {"participant": "p01", "split": "train", "scenario": "phone_video", "checked": 28, "usable": 10, "remaining_to_10": 0}, {"participant": "p02", "split": "validation", "scenario": "live", "checked": 10, "usable": 10, "remaining_to_10": 0}, {"participant": "p02", "split": "validation", "scenario": "phone_photo", "checked": 10, "usable": 10, "remaining_to_10": 0}, {"participant": "p02", "split": "validation", "scenario": "phone_video", "checked": 15, "usable": 12, "remaining_to_10": 0}, {"participant": "p03", "split": "test", "scenario": "live", "checked": 14, "usable": 10, "remaining_to_10": 0}, {"participant": "p03", "split": "test", "scenario": "phone_photo", "checked": 12, "usable": 10, "remaining_to_10": 0}, {"participant": "p03", "split": "test", "scenario": "phone_video", "checked": 12, "usable": 10, "remaining_to_10": 0}]. No model decisions on TEST have been inspected.
 
-## Frozen dataset, initial training and Claude handoff
+## Frozen dataset, initial training
 Froze 130 records (including original quality failures) at eval/data/frozen-v1/features.jsonl with manifest. Trained eval/artifacts/fusion_candidate.json on 34 usable TRAIN clips; 23 training clips excluded. Fit 2.90 ms. Validation-only ALLOW threshold 0.5, existing DENY threshold 0.35. Validation live ALLOW 4/10 and attack ALLOW 0/25. No TEST evaluation run yet; no report.json exists and no model activated/deployed. User interrupted after completed training to request Claude handoff. Full continuation instructions are in CLAUDE_HANDOFF.md; next command is python eval/evaluate.py --features eval/data/frozen-v1/features.jsonl. Do not tune against TEST results.

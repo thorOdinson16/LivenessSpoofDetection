@@ -11,7 +11,6 @@ backend/models/*
 
 # private / not part of the project
 backend/tests/selfie.jpeg
-Re__HID_University_Hackathon*/
 
 # build and cache output
 node_modules/
@@ -28,5 +27,7 @@ backend/config/trained_fusion.json
 # keep the template, ignore real env files
 !.env.example
 
-# photo of an event slide that shows audience members: keep local
+
+# local-only material
 AdditionalChallenges.jpeg
+Re__*/

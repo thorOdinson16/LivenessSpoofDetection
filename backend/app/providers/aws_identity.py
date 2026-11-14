@@ -11,9 +11,9 @@ import boto3
 import cv2
 from botocore.config import Config
 
-log = logging.getLogger("hid.aws")
+log = logging.getLogger("liveness.aws")
 
-COLLECTION = os.environ.get("HID_COLLECTION", "hid-faces")
+COLLECTION = os.environ.get("LIVENESS_COLLECTION", "liveness-faces")
 
 
 def _jpeg(img) -> bytes:

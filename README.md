@@ -1,11 +1,10 @@
-# Liveness Spoof Detection: HID Hackathon
+# Liveness Spoof Detection Kiosk
 
 A face-access kiosk that decides **ALLOW / REQUEST VERIFICATION / DENY** in about two seconds. It checks that a live
 person is present (not a photo or a replayed video), that they are who they claim to be, and that they are allowed
 through *this* door *now*. It keeps working, safely, when the network drops.
 
-Built for the HID University Hackathon (Bangalore, 14 November 2026) with AWS. The challenge brief is in
-[docs/challenge](docs/challenge/); the full design and every measured result is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
+Built on AWS. The full design and every measured result is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
 
 ## Honest status
 
@@ -43,13 +42,13 @@ refused. Decisions are queued without any images and synced to DynamoDB automati
 
 ## Security model
 - **Face templates are encrypted at rest** (Fernet) in the local cache and in DynamoDB; the key comes from
-  `HID_DATA_KEY` (or Windows DPAPI). No camera images are ever stored by the kiosk.
+  `LIVENESS_DATA_KEY` (or Windows DPAPI). No camera images are ever stored by the kiosk.
 - **Audit log is hash-chained** and metadata-only; the Audit tab verifies the chain. Edits and deletions are detected.
-- **Admin actions** (enrol, delete, edit roles/doors, authenticator setup, demo controls) need `HID_ADMIN_CODE`, with a lockout.
+- **Admin actions** (enrol, delete, edit roles/doors, authenticator setup, demo controls) need `LIVENESS_ADMIN_CODE`, with a lockout.
 - Enrolment refuses a face that is already enrolled under another ID. Session tokens are single-use.
 - S3 holds only the deployment bundle (public access blocked, AES-256). Rekognition keeps feature vectors, not photos.
 - Known gaps: demo controls are open to anyone holding the admin code; recorded test clips under `eval/data/` are plain
-  images (local, gitignored, to be deleted at event end); the cloud URL is not otherwise access-restricted.
+  images (local, gitignored, delete when no longer needed); the cloud URL is not otherwise access-restricted.
 
 ## Run it
 
@@ -75,8 +74,8 @@ python deploy/deploy_aws.py up        # EC2 + CloudFront (HTTPS) + least-privile
 python deploy/deploy_aws.py update    # ship new code to the running server
 python deploy/deploy_aws.py down      # terminate the instance and disable CloudFront
 ```
-The instance costs roughly $0.18/hour while running. Use the cloud URL for HTTPS and phone demos; run the 2-second demo and the
-offline demo from the local kiosk with AWS as the central side.
+The instance costs roughly $0.18/hour while running. Use the cloud URL for HTTPS and phone access; the 2-second path and the
+offline mode are meant to run on the local kiosk with AWS as the central side.
 
 ## Repository map
 | Path | What |
@@ -86,14 +85,13 @@ offline demo from the local kiosk with AWS as the central side.
 | `frontend/src/` | React kiosk UI: verify, enrol, People, Audit, step-up cue, AWS liveness widget |
 | `eval/` | Consented-recording workflow, train/evaluate scripts, ISO-style liveness results (`iso_report.py`), identity error rates (`identity_report.py`), importer for clips recorded elsewhere (`import_clips.py`), signal experiments |
 | `deploy/` | EC2 + CloudFront deployment |
-| `docs/` | Design and measurements ([SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md)), the [training worklog](docs/TRAINING_WORKLOG.md), history |
+| `docs/` | Design and measurements ([SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md)), the [training worklog](docs/TRAINING_WORKLOG.md) |
 
-`eval/` also holds an optional learned fusion model (`HID_FUSION_MODEL`), which did worse than the hand-built baseline on the
-held-out person and stays off. Recordings and derived data are gitignored and must be deleted when the event ends.
+`eval/` also holds an optional learned fusion model (`LIVENESS_FUSION_MODEL`), which did worse than the hand-built baseline on the
+held-out person and stays off. Recordings and derived data are gitignored and must be deleted when no longer needed.
 
 ## Credits and licences
-- Ideas ported (re-implemented) from a teammate's kiosk, [AGB2210/hid-face-liveness](https://github.com/AGB2210/hid-face-liveness):
-  hash-chained audit, duplicate-face refusal, admin gate, high-security doors, encryption at rest, authenticator-app step-up,
-  the countdown cue and the ISO-style results layout. Their screen-pattern and flatness checks were tested and not adopted.
-- Recording and training workflow built with Codex. Local models: MiniFASNet (Apache-2.0), YOLOv8n (AGPL-3.0),
+- Design notes: hash-chained audit, duplicate-face refusal, admin gate, high-security doors, encryption at rest, authenticator-app step-up,
+  the countdown cue and the ISO-style results layout. Screen-pattern and flatness checks were tested and not adopted.
+- Local models: MiniFASNet (Apache-2.0), YOLOv8n (AGPL-3.0),
   InsightFace buffalo models (**non-commercial research use only**). Weights are not committed.

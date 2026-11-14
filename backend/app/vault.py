@@ -7,7 +7,7 @@ What is not: names, emails, roles, policy overrides and the audit log (no biomet
 The kiosk never stores camera images.
 
 Where the key comes from (a copy of data/ or of the DynamoDB table alone is then unreadable):
-  HID_DATA_KEY set    the key itself. Set the SAME value on every node that shares the central gallery
+  LIVENESS_DATA_KEY set    the key itself. Set the SAME value on every node that shares the central gallery
                       (your .env locally, the EC2 service environment in the cloud).
   Windows, not set    key sealed with Windows DPAPI in data/keys: only this Windows account on this machine
                       can unseal it. (Such a key is local only, so it cannot read a shared central gallery.)
@@ -23,7 +23,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .config import DATA_DIR
 
-log = logging.getLogger("hid.vault")
+log = logging.getLogger("liveness.vault")
 PREFIX = "gAAAAA"                # every Fernet token starts like this
 KEY_DIR = DATA_DIR / "keys"
 _f: Fernet | None = None
@@ -55,7 +55,7 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
 
 
 def _load_key() -> bytes:
-    env = os.environ.get("HID_DATA_KEY", "").strip()
+    env = os.environ.get("LIVENESS_DATA_KEY", "").strip()
     if env:
         return env.encode()
     KEY_DIR.mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,7 @@ def _load_key() -> bytes:
     if not f.exists():
         f.write_bytes(Fernet.generate_key())
         os.chmod(f, 0o600)
-    log.warning("HID_DATA_KEY not set: data key kept on the same disk as the data")
+    log.warning("LIVENESS_DATA_KEY not set: data key kept on the same disk as the data")
     return f.read_bytes().strip()
 
 

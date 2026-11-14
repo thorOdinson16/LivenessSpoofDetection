@@ -8,7 +8,7 @@ import numpy as np
 from . import vault
 from .config import DATA_DIR
 
-log = logging.getLogger("hid.gallery")
+log = logging.getLogger("liveness.gallery")
 
 
 def _norm(v):

@@ -14,9 +14,9 @@ from botocore.config import Config
 
 from .. import vault
 
-log = logging.getLogger("hid.aws")
-GALLERY_TABLE = os.environ.get("HID_GALLERY_TABLE", "hid-gallery")
-AUDIT_TABLE = os.environ.get("HID_AUDIT_TABLE", "hid-audit")
+log = logging.getLogger("liveness.aws")
+GALLERY_TABLE = os.environ.get("LIVENESS_GALLERY_TABLE", "liveness-gallery")
+AUDIT_TABLE = os.environ.get("LIVENESS_AUDIT_TABLE", "liveness-audit")
 
 
 class AwsStore:

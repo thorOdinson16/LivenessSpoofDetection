@@ -1,4 +1,4 @@
-# System Design: HID Face Liveness & Access Kiosk
+# System Design: Face Liveness & Access Kiosk
 
 **Challenge:** "Can You Spot a Spoof?": tell a live person from a presentation attack (printed photo, screen replay, video replay, mask), verify identity, and decide ALLOW / REQUEST VERIFICATION / DENY within 2 seconds.
 
@@ -208,7 +208,7 @@ Each one plugs in behind an existing provider interface (`IdentityProvider`, `Li
 ## 8. Project layout
 
 ```
-HIDHack/
+liveness-kiosk/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py              # FastAPI app, WebSocket /session, /health, /enroll
@@ -348,16 +348,16 @@ Likely contributing cause: four of the five inputs carry almost no signal (11.1)
   the laptop is the kiosk, AWS is the central side. The cloud URL is for HTTPS and phone demos.
 - Browser encoding time on a real camera was not re-measured after the changes.
 
-### 11.5 Additions adopted from a teammate's implementation
-Ideas ported (re-implemented, not copied) from the teammate's `hid-face-liveness` repository:
+### 11.5 Additions adopted from an alternative implementation
+Ideas adopted (re-implemented) from a reference implementation:
 tamper-evident hash-chained audit log (`/api/audit/verify`), refusal to enrol a face already enrolled under another
-ID, an admin access code on enrol/delete/policy/demo endpoints (`HID_ADMIN_CODE`), high-security doors that always
+ID, an admin access code on enrol/delete/policy/demo endpoints (`LIVENESS_ADMIN_CODE`), high-security doors that always
 need extra verification and are closed while offline, and the APCER/BPCER/ACER result layout with per-check AUC.
 Not adopted for lack of time: TOTP authenticator codes for offline step-up, occlusion detection, the separate admin
 console, in-browser face tracking.
 
-### 11.6 Anti-spoof gate (v2) and the teammate's liveness checks (evidence-driven consolidation)
-**Teammate's checks, tested before porting** (`eval/candidate_signals.py`, train and validation people only, so the held-out
+### 11.6 Anti-spoof gate (v2) and alternative liveness checks (evidence-driven consolidation)
+**Alternative checks, tested before porting** (`eval/candidate_signals.py`, train and validation people only, so the held-out
 person was never used to choose): their optical-flow flat-surface test was inconclusive on 53 of 66 clips (one-second bursts
 contain little head motion); on the 13 clips where it could judge it scored AUC 0.80, too few to trust. Their screen-pattern
 check was *inverted* on our data (AUC 0.04-0.46: live faces have more high-frequency energy than blurrier phone re-captures),
@@ -402,7 +402,7 @@ still passes through the schedule gate, so it cannot open a door outside the per
   single use per time step. It needs no network, so it is the offline second factor. The secret is encrypted at rest like the
   face templates and is shown once as a QR code when an admin sets it up.
 - **Random challenge**: two random actions from {turn left, turn right, blink twice}, with a 3-2-1 countdown cue and 3 s to act
-  (cue pattern adapted from the teammate's kiosk). Its accuracy has not been measured; no challenge-phase recordings exist.
+  (cue pattern adapted from a reference kiosk). Its accuracy has not been measured; no active-challenge recordings exist.
 - **Emailed code (SES)** and **AWS Rekognition Face Liveness** remain, and are paused while offline.
 - Face-only (1:N) lookups work too: codes are tied to the person the face check identified, not to a dropdown choice.
 
@@ -424,9 +424,9 @@ round; local AWS credentials are temporary and expire.
 
 ---
 
-## 13. Identity error rates, clip importer and results tab (after a second look at the teammate's repo)
+## 13. Identity error rates, clip importer and results tab (after reviewing a reference implementation)
 
-The teammate's latest commit imported our recorder's clips into their evaluation and recalibrated their own thresholds on the
+The reference implementation imported our recorder's clips into its evaluation and recalibrated its thresholds on the
 train and validation people. Two things carried over to us: they too found that a heuristic fused score leaks phone replays (they
 raised their allow threshold from 0.65 to 0.90 because replays reached 0.87), which matches our anti-spoof gate (11.6); and they
 loosened their blur cutoff because sharp 640-px webcam faces measured below the old limit. Our own blur cutoff (40) produced 4 of
@@ -434,7 +434,7 @@ the held-out person's 14 live clips as unusable, but our evidence for relaxing i
 changed**; it should be re-checked when more people are recorded. Their occlusion thresholds are not relevant (no occlusion check here).
 
 ### 13.1 Identity error rates (new: `eval/identity_report.py`)
-Evaluation gallery approach adapted from the teammate: each person is enrolled in memory from their first usable live clip and every
+Evaluation gallery approach adapted from the reference implementation: each person is enrolled in memory from their first usable live clip and every
 other live clip is a genuine attempt and, against each other person's template, an impostor attempt.
 
 | Measure (3 people, 27 genuine, 54 impostor attempts) | Result |

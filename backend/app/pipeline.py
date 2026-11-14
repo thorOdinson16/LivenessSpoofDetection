@@ -19,7 +19,7 @@ from .signals.motion import Motion
 from .signals.planarity import Planarity
 from .types import Frame, Signal
 
-log = logging.getLogger("hid.pipeline")
+log = logging.getLogger("liveness.pipeline")
 
 
 class Pipeline:

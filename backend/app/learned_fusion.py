@@ -14,7 +14,7 @@ DETAILS = (("antispoof", "real_min"), ("device", "conf"),
            ("motion", "ear_range"), ("motion", "move"), ("motion", "rot"))
 FEATURE_NAMES = ([n + ".score" for n in SIGNALS] +
                  [n + ".missing" for n in SIGNALS] + [n + "." + k for n, k in DETAILS])
-SCHEMA = "hid-fusion-v1"
+SCHEMA = "liveness-fusion-v1"
 
 
 def extractor_fingerprint() -> str:

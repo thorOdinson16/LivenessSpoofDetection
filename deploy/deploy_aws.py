@@ -20,8 +20,8 @@ from botocore.exceptions import ClientError  # noqa: E402
 
 R = os.environ["AWS_DEFAULT_REGION"]
 STATE = ROOT / "deploy" / "state.json"
-TAG = "hid-hackathon"
-SENDER = os.environ.get("HID_SES_SENDER", "")  # verified SES sender, set in .env
+TAG = "liveness-kiosk"
+SENDER = os.environ.get("LIVENESS_SES_SENDER", "")  # verified SES sender, set in .env
 
 ec2 = boto3.client("ec2", region_name=R)
 iam = boto3.client("iam", region_name=R)
@@ -62,7 +62,7 @@ def make_bundle() -> bytes:
 def up():
     s = load()
     # 1. bucket + bundle
-    s.setdefault("bucket", f"hid-hackathon-{uuid.uuid4().hex[:10]}")
+    s.setdefault("bucket", f"liveness-kiosk-{uuid.uuid4().hex[:10]}")
     try:
         s3.create_bucket(Bucket=s["bucket"])
     except ClientError as e:
@@ -76,16 +76,16 @@ def up():
     save(s)
 
     # 2. instance role (least privilege) + profile
-    role = "hid-kiosk-ec2"
+    role = "liveness-kiosk-ec2"
     trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
     try:
         iam.create_role(RoleName=role, AssumeRolePolicyDocument=json.dumps(trust))
     except iam.exceptions.EntityAlreadyExistsException:
         pass
-    iam.put_role_policy(RoleName=role, PolicyName="hid-kiosk", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
+    iam.put_role_policy(RoleName=role, PolicyName="liveness-kiosk", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": ["rekognition:CreateCollection", "rekognition:DescribeCollection", "rekognition:IndexFaces", "rekognition:SearchFacesByImage",
                                        "rekognition:ListFaces", "rekognition:DeleteFaces", "rekognition:CreateFaceLivenessSession", "rekognition:GetFaceLivenessSessionResults"], "Resource": "*"},
-        {"Effect": "Allow", "Action": ["dynamodb:*"], "Resource": "arn:aws:dynamodb:*:*:table/hid-*"},
+        {"Effect": "Allow", "Action": ["dynamodb:*"], "Resource": "arn:aws:dynamodb:*:*:table/liveness-*"},
         {"Effect": "Allow", "Action": ["dynamodb:ListTables", "dynamodb:CreateTable", "dynamodb:DescribeTable"], "Resource": "*"},
         {"Effect": "Allow", "Action": ["ses:SendEmail", "ses:GetIdentityVerificationAttributes"], "Resource": "*"},
         {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": f"arn:aws:s3:::{s['bucket']}/*"}]}))
@@ -99,11 +99,11 @@ def up():
 
     # 3. security group: 8077 only from CloudFront
     vpc = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])["Vpcs"][0]["VpcId"]
-    sgs = ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": ["hid-kiosk"]}, {"Name": "vpc-id", "Values": [vpc]}])["SecurityGroups"]
+    sgs = ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": ["liveness-kiosk"]}, {"Name": "vpc-id", "Values": [vpc]}])["SecurityGroups"]
     if sgs:
         sg = sgs[0]["GroupId"]
     else:
-        sg = ec2.create_security_group(GroupName="hid-kiosk", Description="HID kiosk: CloudFront only", VpcId=vpc)["GroupId"]
+        sg = ec2.create_security_group(GroupName="liveness-kiosk", Description="Liveness kiosk: CloudFront only", VpcId=vpc)["GroupId"]
         pl = ec2.describe_managed_prefix_lists(Filters=[{"Name": "prefix-list-name", "Values": ["com.amazonaws.global.cloudfront.origin-facing"]}])["PrefixLists"][0]["PrefixListId"]
         ec2.authorize_security_group_ingress(GroupId=sg, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 8077, "ToPort": 8077, "PrefixListIds": [{"PrefixListId": pl}]}])
     s["sg"] = sg
@@ -113,7 +113,7 @@ def up():
         ami = sorted(ec2.describe_images(Owners=["099720109477"], Filters=[
             {"Name": "name", "Values": ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]}, {"Name": "state", "Values": ["available"]}])["Images"],
             key=lambda i: i["CreationDate"], reverse=True)[0]["ImageId"]
-        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SENDER__", SENDER).replace("__ADMIN_CODE__", os.environ.get("HID_ADMIN_CODE", "")).replace("__DATA_KEY__", os.environ.get("HID_DATA_KEY", ""))
+        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SENDER__", SENDER).replace("__ADMIN_CODE__", os.environ.get("LIVENESS_ADMIN_CODE", "")).replace("__DATA_KEY__", os.environ.get("LIVENESS_DATA_KEY", ""))
         r = ec2.run_instances(ImageId=ami, InstanceType="c7i.xlarge", MinCount=1, MaxCount=1, SecurityGroupIds=[sg], UserData=ud,
                               IamInstanceProfile={"Name": role},
                               BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 40, "VolumeType": "gp3"}}],
@@ -171,7 +171,7 @@ def update():
         "cd /opt/hid && /opt/hid/venv/bin/python -c \"import boto3;boto3.client('s3',region_name='%s').download_file('%s','bundle.tar.gz','bundle.tar.gz')\"" % (R, s["bucket"]),
         "rm -rf backend/static backend/app backend/results && tar xzf bundle.tar.gz backend/static backend/app backend/results backend/config/thresholds.yaml backend/requirements-prod.txt || true",
         "/opt/hid/venv/bin/pip install -q -r backend/requirements-prod.txt 2>&1 | tail -1",
-        "systemctl restart hid.service", "sleep 3", "systemctl is-active hid.service"]
+        "systemctl restart liveness.service", "sleep 3", "systemctl is-active liveness.service"]
     cid = ssm.send_command(InstanceIds=[s["instance_id"]], DocumentName="AWS-RunShellScript", Parameters={"commands": cmds}, TimeoutSeconds=600)["Command"]["CommandId"]
     for _ in range(120):
         time.sleep(3)
