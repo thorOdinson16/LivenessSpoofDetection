@@ -53,6 +53,9 @@ def make_bundle() -> bytes:
         add(ROOT / "backend" / "run.py", "backend/run.py")
         add(ROOT / "backend" / "requirements-prod.txt", "backend/requirements-prod.txt")
         add(ROOT / "frontend" / "dist", "backend/static")
+        for name in ("iso_report.json", "identity_report.json"):      # aggregate numbers only
+            if (ROOT / "eval" / "artifacts" / name).exists():
+                add(ROOT / "eval" / "artifacts" / name, "backend/results/" + name)
     return buf.getvalue()
 
 

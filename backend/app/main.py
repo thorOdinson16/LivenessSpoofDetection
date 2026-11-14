@@ -8,6 +8,7 @@ import struct
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -473,6 +474,22 @@ def admin_people():
                     "role": v.get("role") or cfg["default_role"], "has_totp": bool(v.get("totp")),
                     "zones": pol.get("zones"), "valid_from": pol.get("valid_from"), "valid_to": pol.get("valid_to")})
     return out
+
+
+RESULTS_DIRS = [Path(__file__).resolve().parent.parent / "results",                     # bundled with a deployment
+                Path(__file__).resolve().parent.parent.parent / "eval" / "artifacts"]   # local checkout
+
+
+@app.get("/api/admin/results", dependencies=[Depends(require_admin)])
+def admin_results():
+    """Measured results (aggregate numbers only: no images, no face data)."""
+    def load(name):
+        for d in RESULTS_DIRS:
+            p = d / name
+            if p.exists():
+                return json.loads(p.read_text(encoding="utf-8"))
+        return None
+    return {"liveness": load("iso_report.json"), "identity": load("identity_report.json")}
 
 
 @app.get("/api/admin/audit", dependencies=[Depends(require_admin)])

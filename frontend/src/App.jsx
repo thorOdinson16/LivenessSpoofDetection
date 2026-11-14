@@ -3,6 +3,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import Audit from './Audit.jsx';
 import Cue from './Cue.jsx';
 import People from './People.jsx';
+import Results from './Results.jsx';
 import { CHALLENGE_TEXT, reasonText } from './lib.js';
 
 const AwsLiveness = lazy(() => import('./AwsLiveness.jsx'));
@@ -263,6 +264,7 @@ export default function App() {
           <button className={tab === 'enroll' ? 'on' : ''} onClick={() => switchTab('enroll')}>Enrol</button>
           <button className={tab === 'people' ? 'on' : ''} onClick={() => switchTab('people')}>People</button>
           <button className={tab === 'audit' ? 'on' : ''} onClick={() => switchTab('audit')}>Audit</button>
+          <button className={tab === 'results' ? 'on' : ''} onClick={() => switchTab('results')}>Results</button>
         </div>
         <button className="theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} title="Toggle theme">
@@ -374,6 +376,7 @@ export default function App() {
       </main>
       {tab === 'people' && <People adminOk={adminOk} headers={adminHeaders} pol={pol} offline={offline} onChanged={loadPeople} />}
       {tab === 'audit' && <Audit adminOk={adminOk} headers={adminHeaders} active />}
+      {tab === 'results' && <Results adminOk={adminOk} headers={adminHeaders} active />}
       {net && (
         <section className="card demo">
           <div className="cap">Admin and audit</div>
