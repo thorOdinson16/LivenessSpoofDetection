@@ -24,7 +24,9 @@ These are small, descriptive numbers, not certified error rates. See SYSTEM_DESI
 2. **Quality gate**: one face, size, blur, light, pose. Failure means "recapture", never a false DENY.
 3. **Liveness**: the pretrained MiniFASNet anti-spoof model is a **gate** (needs 0.95 to ALLOW; on our recordings it is the
    only check that separates live from attack). Phone/screen finder, flat-surface test, screen-pattern test and
-   blink/head-motion act as vetoes and motion evidence. A frozen or injected video is denied.
+   blink/head-motion act as vetoes and motion evidence. A frozen still (most frames identical) is denied. A *recorded
+   video injected* by a script or virtual camera is not detectable from the frames alone (the browser cannot attest its
+   camera); the random challenge, which a recording cannot follow, is the defence there.
 4. **Identity**: ArcFace against the enrolled gallery (1:1 with a chosen ID, or 1:N face-only), cross-checked with Amazon
    Rekognition when reachable (it can hold an ALLOW back, never grant one).
 5. **Fail-safe fusion**: an error, a timeout or a missing check can never produce ALLOW.
@@ -33,19 +35,29 @@ These are small, descriptive numbers, not certified error rates. See SYSTEM_DESI
    High-security doors (lab, server room) always need extra verification.
 7. **Step-up** (a code only works right after a face attempt that matched that person, for that door):
    a random head-turn/blink challenge with a 3-2-1 cue, an **authenticator-app code** (works with no network), an emailed
-   code (SES), or AWS Rekognition Face Liveness. Three failures lock the person out for a minute.
+   code (SES), or AWS Rekognition Face Liveness. Three failures lock the person (and the device) out for a minute.
+   A passed challenge settles only missing motion / low liveness confidence: never the anti-spoof gate or an identity doubt.
+   A code proves *who*, not *live*: if the anti-spoof gate or a veto fired, codes are accepted only after the challenge (or
+   AWS liveness) has passed.
 
 ### Offline fail-safe
 If the central AWS services are unreachable the kiosk never fails open: stricter local thresholds, an authenticator code
 or challenge before entry, high-security doors closed, no emailed codes or enrolment, and cached data older than 24 h is
-refused. Decisions are queued without any images and synced to DynamoDB automatically (once each) on reconnect.
+refused. A kiosk that starts without a connection starts in this mode (it is "standalone" only when no AWS credentials are
+configured at all). Decisions are queued without any images and synced to DynamoDB automatically (once each) on reconnect.
+Gallery changes (enrol, delete, roles, dates) are written to DynamoDB at once; one it does not confirm is retried on every
+sync and can never be undone by an older central copy, so a delete or revocation always sticks.
 
 ## Security model
 - **Face templates are encrypted at rest** (Fernet) in the local cache and in DynamoDB; the key comes from
   `LIVENESS_DATA_KEY` (or Windows DPAPI). No camera images are ever stored by the kiosk.
-- **Audit log is hash-chained** and metadata-only; the Audit tab verifies the chain. Edits and deletions are detected.
-- **Admin actions** (enrol, delete, edit roles/doors, authenticator setup, demo controls) need `LIVENESS_ADMIN_CODE`, with a lockout.
+- **Audit log is hash-chained** and metadata-only; the Audit tab verifies the chain. Edits, deletions and a cut-off tail are
+  detected locally; someone able to rewrite the log and its head file together is caught only by the DynamoDB copy.
+- **Admin actions** (enrol, the list of enrolled people, delete, edit roles/doors, authenticator setup, demo controls) need
+  `LIVENESS_ADMIN_CODE`, with a per-caller lockout. With no code set they work only from the same machine (local development).
 - Enrolment refuses a face that is already enrolled under another ID. Session tokens are single-use.
+- Cloud secrets (admin code, data key) live in SSM Parameter Store, not in instance user data; `deploy up` refuses to run
+  without a strong admin code and a valid data key.
 - S3 holds only the deployment bundle (public access blocked, AES-256). Rekognition keeps feature vectors, not photos.
 - Known gaps: demo controls are open to anyone holding the admin code; recorded test clips under `eval/data/` are plain
   images (local, gitignored, delete when no longer needed); the cloud URL is not otherwise access-restricted.
@@ -59,19 +71,20 @@ python backend/run.py                     # kiosk API on http://localhost:8077
 
 cd frontend && npm install && npm run dev # UI on http://localhost:5173 (proxies to the API)
 ```
-Open the page, enter the admin code in the **Admin and audit** card, then **Enrol** yourself. The **People** tab edits
+Open the page, enter the admin code in the **Admin and audit** card, then **Enrol** yourself. At the kiosk a person types
+their ID (or leaves it empty for a face-only search); the list of enrolled people appears only for an admin. The **People** tab edits
 roles, doors, validity dates and authenticators; **Audit** shows recent decisions and the chain check; **Results** shows the measured
 liveness and identity numbers with their caveats. A GPU is used for
 face models and the phone finder when present (about 8x faster); the CPU path works everywhere.
 
-Tests: `python -m pytest backend/tests -q` (no models or AWS needed except the smoke test, which needs a face photo at
+Tests: `python -m pytest -q` from the repository root (no models or AWS needed except the smoke test, which needs a face photo at
 `backend/tests/selfie.jpeg`). `python backend/tests/e2e_ws.py` runs spoof scenarios against a running server.
 
 ## Deploy to AWS
 ```bash
 cd frontend && npm run build && cd ..
 python deploy/deploy_aws.py up        # EC2 + CloudFront (HTTPS) + least-privilege role; prints the https URL
-python deploy/deploy_aws.py update    # ship new code to the running server
+python deploy/deploy_aws.py update    # ship new code (and refreshed secrets) to the running server
 python deploy/deploy_aws.py down      # terminate the instance and disable CloudFront
 ```
 The instance costs roughly $0.18/hour while running. Use the cloud URL for HTTPS and phone access; the 2-second path and the

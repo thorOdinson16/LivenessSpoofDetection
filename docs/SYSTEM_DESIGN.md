@@ -384,7 +384,8 @@ only 2 of 14 (v1: 5 of 14). For p03, 4 clips were quality failures (blur), 5 sho
 blink prompt; the kiosk does), and 4 scored below the gate: only 6 of p03's 10 usable live clips reached 0.95 versus 20 of 20
 for the other two people. A threshold set on two people therefore did not fully generalise to a third. It was deliberately
 **not** retuned on p03; it needs data from further people before it is trusted. Printed photos and masks remain untested, and
-the random-challenge step-up path (which does not apply this gate) has no recorded accuracy data.
+the random-challenge step-up path has no recorded accuracy data. (Since the audit fixes the challenge path also respects
+this gate: a passed challenge never turns a below-gate score into ALLOW; see 12.5.)
 
 ---
 
@@ -405,6 +406,11 @@ still passes through the schedule gate, so it cannot open a door outside the per
   (cue pattern adapted from a reference kiosk). Its accuracy has not been measured; no active-challenge recordings exist.
 - **Emailed code (SES)** and **AWS Rekognition Face Liveness** remain, and are paused while offline.
 - Face-only (1:N) lookups work too: codes are tied to the person the face check identified, not to a dropdown choice.
+- **Liveness before codes**: a code proves who someone is, not that they are live. If the face attempt failed the anti-spoof
+  gate or a veto, codes are refused until the random challenge (or AWS Face Liveness) has passed for that person, so a
+  photo plus a stolen code cannot open a door. Challenge and authenticator both work offline.
+- **What a passed challenge settles**: only `liveness:no_motion_evidence` and `liveness:low_confidence`. It never overrides
+  the anti-spoof gate, a veto, a missing check or an identity doubt (low confidence, ambiguous, Rekognition disagreeing).
 
 ### 12.2 Admin view
 Admin-only (admin code, lockout): the **People** tab lists enrolled people with role, door overrides, access validity dates and
@@ -417,10 +423,28 @@ Documents moved under `docs/`; the two checks that did not help (flatness by opt
 `backend/app/signals/experimental/` as inactive reference code; one README describes the system as built; `.env.example`
 lists every setting; `python deploy/deploy_aws.py update` ships new code to a running server.
 
+### 12.5 Audit fixes
+- Boot without a connection starts in OFFLINE fail-safe mode (it used to run as "standalone", i.e. permissive, until
+  restart); DynamoDB and Rekognition reconnect on their own.
+- Gallery writes to DynamoDB are synchronous; an unconfirmed change is kept in `gallery.pending.json` and retried on every
+  sync, and the central copy can neither overwrite nor undo it (a failed delete used to come back within a minute).
+- Access validity dates are validated as dates (an unreadable one denies); they used to be compared as text.
+- Admin: no code = this machine only; per-caller lockout (a single shared lockout let anyone lock the admin out); the
+  list of enrolled people is admin-only. Face-attempt lockouts key on the claimed ID, the device and the identified person,
+  not on the client-chosen `client_id`.
+- Enrolment socket: admin code checked before any frame; frame size/count limits; JPEG decoding off the event loop.
+- Frozen-input rule: a burst where fewer than half the frame pairs change is a still (live clips: at least 93%); the old
+  "every pair identical" rule was beaten by a single jittered frame.
+- 1:1 claims must beat every other enrolled person by the identity margin. Plaintext central templates are refused.
+  Authenticator replay history survives restarts. The audit log detects a cut-off tail.
+- Deployment: secrets in SSM Parameter Store (not user data or the unit file), refused without strong secrets, narrower
+  DynamoDB permissions, `update` stages the bundle and fails loudly; runtime dependencies pinned to the tested versions.
+
 ### 12.4 Still open
 More people are needed to re-check the 0.95 anti-spoof gate; printed photos and masks are untested; the step-up challenge and
 a genuine network cut have no measurements; the UI was built and compiled but not visually checked on a real camera in this
-round; local AWS credentials are temporary and expire.
+round; local AWS credentials are temporary and expire. Injected recordings (script or virtual camera) cannot be told from
+a camera by the frames alone; only the random challenge defends against them, and it is not required on every entry.
 
 ---
 
