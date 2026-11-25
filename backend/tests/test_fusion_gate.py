@@ -55,3 +55,25 @@ def test_very_low_antispoof_still_hard_denied():
 def test_gate_does_not_relax_other_guards():
     assert decide(sig(0.999, blinks=0, move=0.0, rot=0.0))["outcome"] != "ALLOW"     # no motion evidence
     assert decide(sig(0.999, device=0.05))["outcome"] != "ALLOW"                      # phone found around the face
+
+
+# ---------------- frozen / injected stills ----------------
+def test_frozen_rule():
+    from app.config import load_thresholds
+    from app.fusion import is_frozen
+    cfg = load_thresholds()
+    live_with_one_repeat = [1.5] * 14 + [0.0]                       # seen on a real camera: must not be "frozen"
+    still_with_jitter = [0.0] * 11 + [3.0, 3.0, 0.0, 0.0]          # dodged the old "every pair identical" test
+    assert not is_frozen(live_with_one_repeat, cfg)
+    assert is_frozen(still_with_jitter, cfg)
+    assert is_frozen([0.0] * 15, cfg) and is_frozen([], cfg)
+
+
+def test_one_to_one_claim_must_beat_everyone_else():
+    from app.config import load_thresholds
+    from app.fusion import decide
+    cfg = load_thresholds()
+    sig = {n: Signal(n, 0.99, detail={"blinks": 1}) for n in ("antispoof", "device", "planar", "moire", "motion")}
+    other_matches_better = {**IDENT, "best": 0.60, "second": 0.80}
+    out = decide(sig, other_matches_better, True, [], cfg)
+    assert out["outcome"] != "ALLOW" and "identity:ambiguous" in out["reasons"]

@@ -26,7 +26,7 @@ def fingerprint():
 def extract_clip(meta_path, engine, checks, cfg, fp):
     import cv2
     import numpy as np
-    from app import quality
+    from app import fusion, quality
     from app.learned_fusion import feature_vector
     from app.types import Frame, Signal
 
@@ -65,7 +65,7 @@ def extract_clip(meta_path, engine, checks, cfg, fp):
     result = {**m, "label": int(m["scenario"] == "live"), "extractor_fingerprint": fp,
             "features": values, "quality_ok": len(good) >= cfg["quality"]["min_good_frames"],
             "good_frames": len(good), "quality_reasons": dict(Counter(r for f in frames for r in f.quality["reasons"])),
-            "frozen": max(diffs) < cfg["liveness"]["frozen_diff"], "signal_errors": errors,
+            "frozen": fusion.is_frozen(diffs, cfg), "signal_errors": errors,
             "signals": {n: {"score": s.score, "hard": s.hard_spoof, "detail": s.detail, "ms": s.ms} for n, s in results.items()},
             "feature_extraction_ms": (time.perf_counter() - start) * 1000}
     # Normalize scalars here so every incremental caller gets portable feature rows too.

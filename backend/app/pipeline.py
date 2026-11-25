@@ -102,7 +102,7 @@ class Pipeline:
         grays = [cv2.cvtColor(cv2.resize(f.image, (96, 96)), cv2.COLOR_BGR2GRAY).astype(np.float32) for f in frames]
         diffs = [float(np.abs(a - b).mean()) for a, b in zip(grays, grays[1:])]
         timings["min_frame_diff"] = min(diffs)
-        if max(diffs) < cfg["liveness"]["frozen_diff"]:
+        if fusion.is_frozen(diffs, cfg):
             return dict(outcome=fusion.DENY, reasons=["spoof:frozen_or_injected_frames"],
                         decision_ms=(time.perf_counter() - t0) * 1000, timings=timings)
 

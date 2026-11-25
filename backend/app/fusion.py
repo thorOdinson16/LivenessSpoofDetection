@@ -4,6 +4,18 @@ import numpy as np
 ALLOW, VERIFY, DENY = "ALLOW", "REQUEST_VERIFICATION", "DENY"
 
 
+def is_frozen(diffs: list[float], cfg: dict) -> bool:
+    """Frozen / injected still: most consecutive frames identical. A real camera occasionally repeats a frame (seen in
+    1 live clip of 34), so one duplicate is not an attack; but on the recordings every live burst changed in >= 93% of
+    its frame pairs, so a burst where fewer than `frozen_min_changed` of them change is a still image, even if a few
+    frames were jittered to dodge an "every frame identical" test."""
+    if not diffs:
+        return True
+    lc = cfg["liveness"]
+    changed = sum(d >= lc["frozen_diff"] for d in diffs)
+    return changed < lc.get("frozen_min_changed", 0.5) * len(diffs)
+
+
 def fuse_liveness(signals: dict, cfg: dict):
     if cfg.get("_learned_error"):
         return 0.5, [], ["trained_fusion"]
@@ -62,7 +74,9 @@ def decide(signals: dict, ident: dict | None, quality_ok: bool, quality_reasons:
             ireason, iband = "identity:no_match", "fail"
         elif iscore < ic["id_hi"]:
             ireason, iband = "identity:low_confidence", "mid"
-        elif ident["mode"] == "1:N" and (iscore - ident["second"]) < ic["margin"] and ident["second"] > ic["id_lo"]:
+        elif (iscore - ident.get("second", 0.0)) < ic["margin"] and ident.get("second", 0.0) > ic["id_lo"]:
+            # 1:N: two people are too close to tell apart. 1:1: the face matches someone ELSE about as well as (or
+            # better than) the claimed person, so the claim is not confirmed.
             ireason, iband = "identity:ambiguous", "mid"
 
     # second opinion (AWS Rekognition): if it is available and clearly disagrees, do not auto-allow

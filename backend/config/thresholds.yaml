@@ -26,7 +26,8 @@ liveness:                  # CALIBRATE
   veto_below: 0.20        # any single check this negative blocks ALLOW
   min_rot: 0.008          # min yaw wobble (x inter-ocular distance); flat slides have ~0
   min_move: 0.004         # min nose micro-movement (x inter-ocular distance) as evidence of life
-  frozen_diff: 0.05       # mean abs pixel diff between consecutive frames below this => injected/frozen
+  frozen_diff: 0.05       # mean abs pixel diff below this => the two consecutive frames are identical
+  frozen_min_changed: 0.5 # fewer than this fraction of frame pairs changing => frozen/injected still (live clips: >= 0.93)
 
 identity:                  # CALIBRATE (cosine similarity, ArcFace)
   id_hi: 0.45
