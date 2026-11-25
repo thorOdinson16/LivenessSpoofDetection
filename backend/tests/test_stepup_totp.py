@@ -177,8 +177,55 @@ def finalize(out):
 
 def test_matched_face_needing_proof_opens_stepup(monkeypatch):
     setup(monkeypatch)
-    out = finalize(verify_out(["liveness:antispoof_below_gate"]))
+    out = finalize(verify_out(["identity:low_confidence"]))
     assert out.get("stepup_person") == "adm" and main.pending_for("adm")["zone"] == "main-gate"
+    assert main.totp_verify(main.TotpVerify(person_id="adm", code=now_code()))["outcome"] == "ALLOW"
+
+
+@pytest.mark.parametrize("reason", ["liveness:antispoof_below_gate", "liveness:veto_moire"])
+def test_doubted_liveness_needs_a_liveness_step_before_any_code(monkeypatch, reason):
+    """A code proves who someone is, not that they are live: a photo plus a stolen code must not open the door."""
+    setup(monkeypatch)
+    out = finalize(verify_out([reason]))
+    assert out["stepup_person"] == "adm" and out["stepup_needs"] == "liveness"
+    for call in (lambda: main.totp_verify(main.TotpVerify(person_id="adm", code=now_code())),
+                 lambda: main.otp_request(main.OtpReq(person_id="adm")),
+                 lambda: main.otp_verify(main.OtpVerify(person_id="adm", code="123456"))):
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert e.value.status_code == 403 and "liveness_step_required" in e.value.detail
+
+
+def challenge_finalize(monkeypatch, out, passed=True):
+    monkeypatch.setattr(main.stepup, "check_challenge", lambda frames, chal: {"passed": passed, "detail": []})
+    return main.finalize(out, {"challenge": ["turn_left", "blink_twice"], "zone": "main-gate", "key": "k"}, [])
+
+
+def test_passed_challenge_settles_motion_doubt(monkeypatch):
+    setup(monkeypatch)
+    out = challenge_finalize(monkeypatch, verify_out(["liveness:no_motion_evidence", "liveness:low_confidence"]))
+    assert out["outcome"] == "ALLOW"
+
+
+@pytest.mark.parametrize("reasons", [
+    ["liveness:antispoof_below_gate"],                 # the anti-spoof model is a gate, the challenge does not replace it
+    ["liveness:no_motion_evidence", "liveness:veto_device"],
+    ["identity:providers_disagree"],                   # Rekognition holds ALLOW back; a head turn proves nothing about who
+    ["identity:ambiguous"],
+    ["identity:low_confidence"],
+])
+def test_passed_challenge_does_not_override_gate_or_identity(monkeypatch, reasons):
+    setup(monkeypatch)
+    out = challenge_finalize(monkeypatch, verify_out(reasons))
+    assert out["outcome"] == "REQUEST_VERIFICATION"
+    assert main.state["guard"].fails.get("k") is None                 # passing the challenge is not a failed attempt
+
+
+def test_challenge_then_code_clears_liveness_doubt(monkeypatch):
+    setup(monkeypatch)
+    out = challenge_finalize(monkeypatch, verify_out(["liveness:antispoof_below_gate"]))
+    assert out["outcome"] == "REQUEST_VERIFICATION" and "stepup_needs" not in out
+    assert main.totp_verify(main.TotpVerify(person_id="adm", code=now_code()))["outcome"] == "ALLOW"
 
 
 @pytest.mark.parametrize("out", [
@@ -216,3 +263,15 @@ def test_admin_people_never_exposes_secrets(monkeypatch):
     assert {r["person_id"] for r in rows} == {"adm", "stu", "nok"}
     assert all("totp" not in r and "secret" not in r for r in rows)
     assert next(r for r in rows if r["person_id"] == "adm")["has_totp"] is True
+
+
+def test_used_code_stays_used_after_restart(monkeypatch, tmp_path):
+    setup(monkeypatch)
+    main.state["totp_last_path"] = tmp_path / "totp_last.json"
+    main.register_pending("adm", "main-gate")
+    code = now_code()
+    assert main.totp_verify(main.TotpVerify(person_id="adm", code=code))["outcome"] == "ALLOW"
+    setup(monkeypatch)                                             # "restart": in-memory state is gone
+    main.state["totp_last"] = main.load_totp_last(tmp_path / "totp_last.json")
+    main.register_pending("adm", "main-gate")
+    assert main.totp_verify(main.TotpVerify(person_id="adm", code=code))["outcome"] == "DENY"

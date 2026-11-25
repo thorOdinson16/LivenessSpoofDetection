@@ -121,31 +121,76 @@ def test_intact_log_is_not_truncated(tmp_path):
 
 
 # ---------------- admin access code ----------------
-def test_admin_open_when_no_code_configured(monkeypatch):
+LOCAL, REMOTE, OTHER = "127.0.0.1", "203.0.113.7", "198.51.100.9"
+
+
+def test_no_code_configured_means_this_machine_only(monkeypatch):
     monkeypatch.setattr(main, "ADMIN_CODE", "")
-    assert main.admin_ok(None) is True
+    monkeypatch.setattr(main, "TRUST_PROXY", False)
+    assert main.admin_ok(None, LOCAL) is True and main.admin_ok(None, "::1") is True
+    assert main.admin_ok(None, REMOTE) is False                  # never open to the network
+    monkeypatch.setattr(main, "TRUST_PROXY", True)               # behind a proxy "loopback" means nothing
+    assert main.admin_ok(None, LOCAL) is False
 
 
 def test_admin_code_enforced_and_locks_out(monkeypatch):
     monkeypatch.setattr(main, "ADMIN_CODE", "s3cret-code")
     monkeypatch.setattr(main, "admin_guard", main.stepup.AttemptGuard(3, 60))
-    assert main.admin_ok("s3cret-code") is True
-    assert main.admin_ok("wrong") is False and main.admin_ok(None) is False and main.admin_ok("nope") is False
+    assert main.admin_ok("s3cret-code", REMOTE) is True
+    assert all(main.admin_ok(c, REMOTE) is False for c in ("wrong", None, "nope"))
     with pytest.raises(HTTPException) as e:                     # 3 failures => locked, even for the right code
-        main.admin_ok("s3cret-code")
+        main.admin_ok("s3cret-code", REMOTE)
     assert e.value.status_code == 429
+    assert main.admin_ok("s3cret-code", OTHER) is True          # ...but only that caller: no global lockout
+
+
+def req(ip, xff=None):
+    return SimpleNamespace(client=SimpleNamespace(host=ip), headers={"x-forwarded-for": xff} if xff else {})
 
 
 def test_require_admin_dependency(monkeypatch):
     monkeypatch.setattr(main, "ADMIN_CODE", "abc123")
     monkeypatch.setattr(main, "admin_guard", main.stepup.AttemptGuard(5, 60))
     with pytest.raises(HTTPException) as e:
-        main.require_admin(None)
+        main.require_admin(req(REMOTE), None)
     assert e.value.status_code == 401
-    main.require_admin("abc123")                                # no exception
+    main.require_admin(req(REMOTE), "abc123")                   # no exception
+
+
+def test_client_ip_only_trusts_the_proxy_appended_entry(monkeypatch):
+    monkeypatch.setattr(main, "TRUST_PROXY", False)
+    assert main.client_ip(req("10.0.0.1", "1.2.3.4")) == "10.0.0.1"          # header ignored without a proxy
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    assert main.client_ip(req("10.0.0.1", "6.6.6.6, 1.2.3.4")) == "1.2.3.4"  # client-written entries ignored
+
+
+def test_face_attempt_lockout_cannot_be_dodged_by_renaming_the_client(monkeypatch):
+    setup(monkeypatch)
+    main.state.update(guard=main.stepup.AttemptGuard(3, 60), sessions={})
+    sess = {"keys": main.lockout_keys(None, REMOTE)}
+    for _ in range(3):
+        main.fail_attempt(sess)
+    with pytest.raises(HTTPException) as e:
+        main.new_session(main.SessionReq(client_id="a-new-name"), req(REMOTE))
+    assert e.value.status_code == 429
+    main.new_session(main.SessionReq(), req(OTHER))             # another device is unaffected
+
+
+def test_failed_challenge_counts_against_identified_person(monkeypatch):
+    setup(monkeypatch)
+    main.state.update(guard=main.stepup.AttemptGuard(3, 60), sessions={})
+    for ip in (REMOTE, OTHER, "192.0.2.1"):                      # 1:N attempts for the same face from three devices
+        main.fail_attempt({"keys": main.lockout_keys(None, ip)}, person_id="stu")
+    with pytest.raises(HTTPException):
+        main.new_session(main.SessionReq(claimed_id="stu"), req("192.0.2.99"))
 
 
 def test_person_id_validation():
     assert main.ID_RE.match("emp-001") and main.ID_RE.match("A.b_c")
     assert not main.ID_RE.match("") and not main.ID_RE.match("a b") and not main.ID_RE.match("x" * 41)
     assert not main.ID_RE.match("../etc")
+
+
+def test_people_list_is_admin_only():
+    deps = {r.path: r.dependencies for r in main.app.routes if getattr(r, "path", None) == "/api/people"}
+    assert any(d.dependency is main.require_admin for d in deps["/api/people"])

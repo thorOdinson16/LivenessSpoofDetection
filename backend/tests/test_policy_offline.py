@@ -319,3 +319,32 @@ def test_unreachable_at_boot_starts_offline():
         assert net.mode == "offline"                        # never "online" just because the first probe failed
     finally:
         net.stop()
+
+
+# ---------------- access validity dates are dates, not text ----------------
+@pytest.mark.parametrize("valid_to,expired", [("2026-11-12", True), ("2026-11-13", False), ("2026-12-01", False)])
+def test_valid_to_compared_as_date(monkeypatch, valid_to, expired):
+    setup(monkeypatch, FRI_10)
+    PEOPLE["tmp"] = {"name": "T", "role": "student", "policy": {"valid_to": valid_to}}
+    try:
+        assert (gate(allow("tmp"), "tmp")["outcome"] == "DENY") is expired
+    finally:
+        PEOPLE.pop("tmp")
+
+
+@pytest.mark.parametrize("bad", ["2026-11-1", "never", "13/11/2026"])
+def test_unreadable_validity_date_denies(monkeypatch, bad):
+    setup(monkeypatch, FRI_10)
+    PEOPLE["tmp"] = {"name": "T", "role": "student", "policy": {"valid_to": bad}}
+    try:
+        out = gate(allow("tmp"), "tmp", extra=True)
+        assert out["outcome"] == "DENY" and "unreadable" in out["reasons"][0]
+    finally:
+        PEOPLE.pop("tmp")
+
+
+def test_policy_endpoint_rejects_bad_dates():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        main.PolicyReq(valid_to="2026-12-1")
+    assert main.PolicyReq(valid_to="2026-12-01").valid_to.isoformat() == "2026-12-01"

@@ -86,10 +86,16 @@ def evaluate(person: dict | None, zone: str | None, now: dt.datetime, cfg: dict)
         win_txt = describe(windows)
         v = lambda status, reason: Verdict(status, reason, role=role, zone=zone, window=win_txt, now=stamp)  # noqa: E731
 
-        if rules.get("valid_from") and now.date().isoformat() < rules["valid_from"]:
-            return v("outside", f"access starts {rules['valid_from']}")
-        if rules.get("valid_to") and now.date().isoformat() > rules["valid_to"]:
-            return v("outside", f"access expired {rules['valid_to']}")
+        # validity dates are compared as dates (never as text); one that cannot be read denies (fail closed)
+        try:
+            vf = dt.date.fromisoformat(rules["valid_from"]) if rules.get("valid_from") else None
+            vt = dt.date.fromisoformat(rules["valid_to"]) if rules.get("valid_to") else None
+        except (TypeError, ValueError):
+            return v("outside", "access validity dates are unreadable")
+        if vf and now.date() < vf:
+            return v("outside", f"access starts {vf.isoformat()}")
+        if vt and now.date() > vt:
+            return v("outside", f"access expired {vt.isoformat()}")
 
         zones = rules.get("zones", ["*"])
         if "*" not in zones and zone not in zones:

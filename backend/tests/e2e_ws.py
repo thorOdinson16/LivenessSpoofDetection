@@ -39,8 +39,9 @@ async def send_burst(ws, frames, fps=15):
 
 async def enroll(pid="p1"):
     async with websockets.connect(f"{WS}://{BASE}/ws/enroll") as ws:
+        await ws.send(json.dumps({"t": "auth", "code": os.environ.get("LIVENESS_ADMIN_CODE", "")}))
         await send_burst(ws, [IMG] * 8)
-        await ws.send(json.dumps({"t": "end", "person_id": pid, "name": "Test", "code": os.environ.get("LIVENESS_ADMIN_CODE", "")}))
+        await ws.send(json.dumps({"t": "end", "person_id": pid, "name": "Test"}))
         print("enroll:", await ws.recv())
 
 

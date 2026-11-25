@@ -1,6 +1,7 @@
 """Step-up verification: random active challenge + OTP fallback + attempt lockout."""
 import hashlib
 import secrets
+import threading
 import time
 import numpy as np
 
@@ -72,21 +73,30 @@ class OtpProvider:
 
 
 class AttemptGuard:
+    """Counts failures per key and locks a key out for `lockout_s` after `max_attempts`. Thread-safe."""
+
     def __init__(self, max_attempts=3, lockout_s=60):
         self.max, self.lockout = max_attempts, lockout_s
         self.fails: dict[str, int] = {}
         self.locked_until: dict[str, float] = {}
+        self._lock = threading.Lock()
 
     def locked(self, key: str) -> float:
-        return max(0.0, self.locked_until.get(key, 0) - time.time())
+        with self._lock:
+            return max(0.0, self.locked_until.get(key, 0) - time.time())
 
     def fail(self, key: str) -> bool:
-        self.fails[key] = self.fails.get(key, 0) + 1
-        if self.fails[key] >= self.max:
-            self.locked_until[key] = time.time() + self.lockout
-            self.fails[key] = 0
-            return True
-        return False
+        with self._lock:
+            now = time.time()
+            for k in [k for k, t in self.locked_until.items() if t < now]:     # keep memory bounded
+                self.locked_until.pop(k, None)
+            self.fails[key] = self.fails.get(key, 0) + 1
+            if self.fails[key] >= self.max:
+                self.locked_until[key] = now + self.lockout
+                self.fails[key] = 0
+                return True
+            return False
 
     def reset(self, key: str):
-        self.fails.pop(key, None)
+        with self._lock:
+            self.fails.pop(key, None)

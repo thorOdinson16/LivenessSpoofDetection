@@ -60,7 +60,12 @@ export default function App() {
     try { localStorage.setItem('liveness-theme', theme); } catch { /* storage unavailable */ }
   }, [theme]);
 
-  const loadPeople = useCallback(() => fetch('/api/people').then((r) => r.json()).then(setPeople).catch(() => {}), []);
+  // The enrolled list is admin-only: at the kiosk people type their own ID (or leave it empty for face-only search).
+  const loadPeople = useCallback(() => {
+    if (!adminOk) { setPeople([]); return Promise.resolve(); }
+    return fetch('/api/people', { headers: { 'X-Admin-Code': adminCode } })
+      .then((r) => (r.ok ? r.json() : [])).then(setPeople).catch(() => setPeople([]));
+  }, [adminOk, adminCode]);
 
   useEffect(() => {
     navigator.mediaDevices
@@ -68,9 +73,10 @@ export default function App() {
       .then((s) => { videoRef.current.srcObject = s; })
       .catch(() => setCamErr('Cannot access the camera. Allow camera permission and reload.'));
     fetch('/health').then((r) => r.json()).then(setHealth).catch(() => setHealth({ ready: false }));
-    loadPeople();
     fetch('/api/policy').then((r) => r.json()).then((p) => { setPol(p); setZone(p.default_zone); }).catch(() => {});
-  }, [loadPeople]);
+  }, []);
+
+  useEffect(() => { loadPeople(); }, [loadPeople]);   // reloads when admin is unlocked or locked
 
   // Kiosk heartbeat: mode (online/offline), sync queue, demo clock. Two misses in a row = lost contact => locked.
   useEffect(() => {
@@ -191,10 +197,11 @@ export default function App() {
       const ws = new WebSocket(`${WS_BASE}/ws/enroll`);
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('Connection failed')); });
       const reply = new Promise((res) => { ws.onmessage = (m) => res(JSON.parse(m.data)); });
+      ws.send(JSON.stringify({ t: 'auth', code: adminCode }));   // checked before the server accepts any frame
       const hints = ['Look straight at the camera', 'Turn slightly left', 'Look straight', 'Turn slightly right', 'Look straight'];
       await streamFrames(ws, 20, 500, (i, n) => hints[Math.floor((i / n) * hints.length)]);
       setPhase('deciding'); setPrompt('Saving…');
-      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim(), role: enrollRole, code: adminCode }));
+      ws.send(JSON.stringify({ t: 'end', person_id: enrollId.trim(), name: enrollName.trim(), email: enrollEmail.trim(), role: enrollRole }));
       const r = await reply;
       if (!r.ok) throw new Error(r.reason || 'Enrolment failed');
       await loadPeople();
@@ -211,6 +218,7 @@ export default function App() {
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const explain = (r, j) => {
     const d = String(j.detail || '');
+    if (r.status === 403 && d.startsWith('liveness_step_required')) return 'Liveness was not confirmed: do the quick challenge (or AWS liveness) first, then use a code.';
     if (r.status === 403) return 'Do a face check first: codes only work right after a face attempt.';
     if (r.status === 409) return d.startsWith('no email') ? 'No email on file for this person.' : 'No authenticator is set up for this person.';
     if (r.status === 429) return 'Too many wrong codes: wait a minute.';
@@ -306,10 +314,15 @@ export default function App() {
             <div className="controls">
               <div className="field">
                 <label>Identity</label>
-                <select value={claimed} onChange={(e) => setClaimed(e.target.value)} disabled={busy}>
-                  <option value="">Face only: search everyone</option>
-                  {people.map((p) => <option key={p.person_id} value={p.person_id}>{p.name} · {p.person_id} · {p.role}</option>)}
-                </select>
+                {people.length ? (
+                  <select value={claimed} onChange={(e) => setClaimed(e.target.value)} disabled={busy}>
+                    <option value="">Face only: search everyone</option>
+                    {people.map((p) => <option key={p.person_id} value={p.person_id}>{p.name} · {p.person_id} · {p.role}</option>)}
+                  </select>
+                ) : (
+                  <input value={claimed} onChange={(e) => setClaimed(e.target.value.trim())} disabled={busy} maxLength={40}
+                    placeholder="Your ID (empty = face only)" autoComplete="off" />
+                )}
               </div>
               <div className="field" style={{ maxWidth: 170 }}>
                 <label>Door</label>
@@ -368,6 +381,7 @@ export default function App() {
                   <span className="hint">Works offline</span>
                 </div>
               )}
+              {result?.stepup_needs === 'liveness' && <p className="hint">Liveness was not confirmed: start with the quick challenge or the AWS liveness check. Codes work after that.</p>}
               {stepMsg && <p className="msg bad">{stepMsg}</p>}
             </div>
           )}

@@ -1,6 +1,8 @@
 import asyncio
+import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -10,7 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -18,6 +20,7 @@ import datetime as dt
 
 from . import fusion, policy, stepup, totp
 from .audit import AuditLog
+from .config import DATA_DIR
 from .connectivity import Connectivity
 from .pipeline import Pipeline
 from .providers.aws_email import SesMailer, mask
@@ -28,27 +31,53 @@ log = logging.getLogger("liveness.api")
 state: dict = {}
 SESSION_TTL = 30.0
 
-# Admin endpoints (enrol, delete, policy edits, demo controls) need LIVENESS_ADMIN_CODE when it is set.
+# Admin endpoints (enrol, delete, policy edits, demo controls) need LIVENESS_ADMIN_CODE. With no code configured they
+# are allowed only from this machine (local development), never from the network.
 ADMIN_CODE = os.environ.get("LIVENESS_ADMIN_CODE", "")
-admin_guard = stepup.AttemptGuard(5, 60)          # 5 wrong codes => 60 s lockout
+# Set by the cloud deployment, where CloudFront is the only route in: the viewer's IP is then the LAST X-Forwarded-For
+# entry (CloudFront appends it; anything earlier was written by the client). Never set it without such a proxy.
+TRUST_PROXY = os.environ.get("LIVENESS_TRUST_PROXY") == "1"
+admin_guard = stepup.AttemptGuard(5, 60)          # per client IP: 5 wrong codes => 60 s lockout
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+MAX_FRAME_BYTES = 2_000_000
 
 
-def admin_ok(code: str | None) -> bool:
+def client_ip(conn: Request | WebSocket) -> str:
+    if TRUST_PROXY:
+        xff = conn.headers.get("x-forwarded-for")
+        if xff:
+            return xff.split(",")[-1].strip()
+    return conn.client.host if conn.client else "unknown"
+
+
+def is_loopback(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return False
+
+
+def admin_open(ip: str) -> bool:
+    """No code configured: admin works from this machine only (local development), never over the network."""
+    return not ADMIN_CODE and is_loopback(ip) and not TRUST_PROXY
+
+
+def admin_ok(code: str | None, ip: str) -> bool:
     if not ADMIN_CODE:
-        return True                                # no code configured: open (local development)
-    if admin_guard.locked("admin") > 0:
+        return admin_open(ip)
+    key = "admin:" + ip                                # one caller's wrong guesses cannot lock everyone else out
+    if admin_guard.locked(key) > 0:
         raise HTTPException(429, "admin locked after too many wrong codes")
     ok = bool(code) and secrets.compare_digest(code.encode(), ADMIN_CODE.encode())
     if ok:
-        admin_guard.reset("admin")
+        admin_guard.reset(key)
     else:
-        admin_guard.fail("admin")
+        admin_guard.fail(key)
     return ok
 
 
-def require_admin(x_admin_code: str | None = Header(None)):
-    if not admin_ok(x_admin_code):
+def require_admin(request: Request, x_admin_code: str | None = Header(None)):
+    if not admin_ok(x_admin_code, client_ip(request)):
         raise HTTPException(401, "admin code required")
 
 
@@ -57,7 +86,8 @@ async def lifespan(app: FastAPI):
     pipe = Pipeline()
     pipe.warmup()
     cfg = pipe.cfg
-    probe = pipe.store.ping if (pipe.store and pipe.store.available) else None   # no central configured => standalone
+    # No central configured (no AWS credentials) => standalone. Configured but unreachable at boot => OFFLINE mode.
+    probe = pipe.store.ping if (pipe.store and (pipe.store.available or pipe.store.configured)) else None
 
     net = Connectivity(probe, cfg["offline"]["check_interval_s"], cfg["offline"]["failures_to_trip"],
                        on_reconnect=lambda: resync())
@@ -65,6 +95,7 @@ async def lifespan(app: FastAPI):
     pipe.is_offline = lambda: net.offline
     state.update(
         pipe=pipe, mailer=SesMailer(), sessions={}, otp=stepup.OtpProvider(), audit=audit, net=net, clock_offset=None,
+        totp_last_path=DATA_DIR / "totp_last.json", totp_last=load_totp_last(DATA_DIR / "totp_last.json"),
         guard=stepup.AttemptGuard(**{k: cfg["stepup"][k] for k in ("max_attempts", "lockout_s")}),
     )
     net.start()
@@ -81,7 +112,10 @@ def resync():
     pipe: Pipeline = state["pipe"]
     pipe.gallery.sync_from_store()
     if pipe.aws:
-        pipe.aws.refresh_index()
+        if pipe.aws.available:
+            pipe.aws.refresh_index()
+        else:
+            pipe.aws.connect()
     n = state["audit"].flush()
     log.info("resync done: %d queued decision(s) synced", n)
 
@@ -124,91 +158,146 @@ def health():
 class SessionReq(BaseModel):
     claimed_id: str | None = None
     stepup: bool = False          # request a random active challenge
-    client_id: str = "kiosk-1"
+    client_id: str = "kiosk-1"    # informational only: never used as a lockout key (the client chooses it)
     zone: str | None = None       # which door this kiosk guards
 
 
-@app.post("/api/session")
-def new_session(req: SessionReq):
-    guard: stepup.AttemptGuard = state["guard"]
-    zone = check_zone(req.zone)
-    key = req.claimed_id or req.client_id
-    wait = guard.locked(key)
+def lockout_keys(claimed_id: str | None, ip: str) -> list[str]:
+    """Failed step-ups lock the claimed person AND the calling device: neither can be dodged by renaming the client."""
+    return (["id:" + claimed_id] if claimed_id else []) + ["ip:" + ip]
+
+
+def check_locked(keys: list[str]):
+    wait = max(state["guard"].locked(k) for k in keys)
     if wait > 0:
         raise HTTPException(429, f"locked_out:{int(wait) + 1}s")
+
+
+def sess_keys(sess: dict) -> list[str]:
+    return sess.get("keys") or [sess["key"]]
+
+
+def fail_attempt(sess: dict, person_id: str | None = None) -> bool:
+    """Count a failed step-up against every key of the session (and the identified person). True = now locked."""
+    keys = sess_keys(sess) + (["id:" + person_id] if person_id and "id:" + person_id not in sess_keys(sess) else [])
+    return any([state["guard"].fail(k) for k in keys])
+
+
+def reset_attempts(sess: dict):
+    for k in sess_keys(sess):
+        state["guard"].reset(k)
+
+
+@app.post("/api/session")
+def new_session(req: SessionReq, request: Request):
+    zone = check_zone(req.zone)
+    keys = lockout_keys(req.claimed_id, client_ip(request))
+    check_locked(keys)
     now = time.time()
     for sid in [s for s, v in state["sessions"].items() if now - v["created"] > SESSION_TTL]:
         state["sessions"].pop(sid, None)
     sid, nonce = secrets.token_urlsafe(12), secrets.token_urlsafe(16)
     chal = stepup.new_challenge() if req.stepup else None
-    state["sessions"][sid] = dict(nonce=nonce, created=now, claimed_id=req.claimed_id, key=key,
+    state["sessions"][sid] = dict(nonce=nonce, created=now, claimed_id=req.claimed_id, keys=keys,
                                   challenge=chal, used=False, zone=zone)
     return {"session_id": sid, "nonce": nonce, "challenge": chal, "ttl_s": SESSION_TTL}
 
 
+MAX_ENROLL_FRAMES = 40
+
+
+def parse_frame(b: bytes):
+    """(timestamp, jpeg) from a binary message (8-byte little-endian float64 + JPEG), or None if malformed/oversized."""
+    if not b or not (100 <= len(b) <= MAX_FRAME_BYTES):
+        return None
+    ts = struct.unpack("<d", b[:8])[0]
+    return (ts, b[8:]) if math.isfinite(ts) else None
+
+
+def decode_and_analyse(pipe: "Pipeline", jpeg: bytes, ts: float):
+    """Runs in the worker pool: JPEG decoding is CPU work and must never block the event loop."""
+    fr = pipe.decode(jpeg, ts)
+    return pipe.analyse_frame(fr) if fr is not None else None
+
+
+def parse_text(msg: dict) -> dict | None:
+    try:
+        d = json.loads(msg["text"])
+    except (TypeError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
 @app.websocket("/ws/enroll")
 async def ws_enroll(ws: WebSocket):
-    """Client sends binary frames (8-byte float64 ts + JPEG), then text {"t":"end","person_id":..,"name":..}."""
+    """First message: text {"t":"auth","code":..} (checked before any frame is accepted). Then binary frames
+    (8-byte float64 ts + JPEG), then text {"t":"end","person_id":..,"name":..}."""
     await ws.accept()
     pipe: Pipeline = state["pipe"]
     loop = asyncio.get_running_loop()
-    frames = []
+
+    async def refuse(reason: str):
+        await ws.send_json({"t": "enrolled", "ok": False, "reason": reason})
+        await ws.close()
+
     try:
+        first = await ws.receive()
+        auth = parse_text(first) if first.get("text") else None
+        if not auth or auth.get("t") != "auth":
+            return await refuse("admin code required")
+        try:
+            authorised = admin_ok(auth.get("code"), client_ip(ws))
+        except HTTPException as e:
+            return await refuse(str(e.detail))
+        if not authorised:
+            return await refuse("admin code required")
+        if state["net"].offline:
+            return await refuse("offline: enrolment needs the central server")
+        jobs = []
         while True:
             msg = await ws.receive()
             if msg.get("type") == "websocket.disconnect":
                 return
             if msg.get("bytes"):
-                b = msg["bytes"]
-                fr = pipe.decode(b[8:], struct.unpack("<d", b[:8])[0])
-                if fr is not None:
-                    frames.append(await loop.run_in_executor(pipe.pool, pipe.analyse_frame, fr))
+                fr = parse_frame(msg["bytes"])
+                if fr is not None and len(jobs) < MAX_ENROLL_FRAMES:
+                    jobs.append(loop.run_in_executor(pipe.pool, decode_and_analyse, pipe, fr[1], fr[0]))
             elif msg.get("text"):
-                d = json.loads(msg["text"])
-                if d.get("t") == "end":
-                    if state["net"].offline:
-                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "offline: enrolment needs the central server"})
-                        return
-                    if not admin_ok(d.get("code")):
-                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "admin code required"})
-                        return
-                    pid, name = (d.get("person_id") or "").strip(), (d.get("name") or "").strip()
-                    if not ID_RE.match(pid) or not (1 <= len(name) <= 80):
-                        await ws.send_json({"t": "enrolled", "ok": False,
-                                            "reason": "ID must be 1-40 letters, digits, . _ - and a name is required"})
-                        return
-                    if pid in pipe.gallery.people:
-                        await ws.send_json({"t": "enrolled", "ok": False,
-                                            "reason": f"ID '{pid}' is already enrolled. Delete it first or pick another ID."})
-                        return
-                    d["person_id"], d["name"] = pid, name
-                    role = d.get("role") if d.get("role") in pipe.cfg["policy"]["roles"] else None
-                    good = [f for f in frames if f.good]
-                    if len(good) < 3:
-                        await ws.send_json({"t": "enrolled", "ok": False,
-                                            "reason": f"need 3 good frames, got {len(good)}"})
-                        return
-                    best = sorted(good, key=lambda f: -f.quality["blur"])[:8]
-                    embs = await loop.run_in_executor(pipe.pool, lambda: [pipe.engine.embed(f) for f in best])
-                    embs = [e for e in embs if e is not None]
-                    if len(embs) < 3:
-                        await ws.send_json({"t": "enrolled", "ok": False, "reason": "could not read the face clearly: try again"})
-                        return
-                    if pipe.gallery.people:                 # the same face must not be enrolled under a second ID
-                        m = pipe.gallery.match(embs, None)
-                        if m.get("best_id") and m["best"] >= pipe.cfg["identity"]["id_hi"]:
-                            who = pipe.gallery.people[m["best_id"]]["name"]
-                            await ws.send_json({"t": "enrolled", "ok": False,
-                                                "reason": f"This face is already enrolled as {who} ({m['best_id']})."})
-                            return
-                    pipe.gallery.enroll(d["person_id"], d["name"], embs, (d.get("email") or "").strip() or None, role)
-                    aws_n = 0
-                    if pipe.aws and pipe.aws.available:
-                        aws_n = await loop.run_in_executor(pipe.pool, pipe.aws.enroll, d["person_id"],
-                                                           [f.image for f in best[:3]])
-                    state["audit"].write("enroll", d["person_id"], {"outcome": "ENROLLED"})
-                    await ws.send_json({"t": "enrolled", "ok": True, "aws_faces": aws_n})
-                    return
+                d = parse_text(msg)
+                if d is None:
+                    return await refuse("malformed message")
+                if d.get("t") != "end":
+                    continue
+                if state["net"].offline:
+                    return await refuse("offline: enrolment needs the central server")
+                pid, name = str(d.get("person_id") or "").strip(), str(d.get("name") or "").strip()
+                if not ID_RE.match(pid) or not (1 <= len(name) <= 80):
+                    return await refuse("ID must be 1-40 letters, digits, . _ - and a name is required")
+                if pid in pipe.gallery.people:
+                    return await refuse(f"ID '{pid}' is already enrolled. Delete it first or pick another ID.")
+                email = str(d.get("email") or "").strip()[:254] or None
+                role = d.get("role") if d.get("role") in pipe.cfg["policy"]["roles"] else None
+                frames = [f for f in await asyncio.gather(*jobs) if f is not None]
+                good = [f for f in frames if f.good]
+                if len(good) < 3:
+                    return await refuse(f"need 3 good frames, got {len(good)}")
+                best = sorted(good, key=lambda f: -f.quality["blur"])[:8]
+                embs = await loop.run_in_executor(pipe.pool, lambda: [pipe.engine.embed(f) for f in best])
+                embs = [e for e in embs if e is not None]
+                if len(embs) < 3:
+                    return await refuse("could not read the face clearly: try again")
+                if pipe.gallery.people:                 # the same face must not be enrolled under a second ID
+                    m = pipe.gallery.match(embs, None)
+                    if m.get("best_id") and m["best"] >= pipe.cfg["identity"]["id_hi"]:
+                        who = pipe.gallery.people.get(m["best_id"], {}).get("name", "?")
+                        return await refuse(f"This face is already enrolled as {who} ({m['best_id']}).")
+                synced = await loop.run_in_executor(pipe.pool, lambda: pipe.gallery.enroll(pid, name, embs, email, role))
+                aws_n = 0
+                if pipe.aws and pipe.aws.available:
+                    aws_n = await loop.run_in_executor(pipe.pool, pipe.aws.enroll, pid, [f.image for f in best[:3]])
+                state["audit"].write("enroll", pid, {"outcome": "ENROLLED"})
+                await ws.send_json({"t": "enrolled", "ok": True, "aws_faces": aws_n, "synced": synced})
+                return
     except WebSocketDisconnect:
         return
 
@@ -233,20 +322,22 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
                 return
             if aws_fut is None and pipe.aws and pipe.aws.available and not state["net"].offline:
                 for pf in pending:      # start the Rekognition lookup on the first good frame: its latency overlaps the capture
-                    if pf.done() and not pf.cancelled() and pf.exception() is None and pf.result().good:
+                    if pf.done() and not pf.cancelled() and pf.exception() is None and pf.result() is not None \
+                            and pf.result().good:
                         aws_fut = pipe.pool.submit(pipe.aws.search, pf.result().image)
                         break
             if msg.get("bytes"):
-                b = msg["bytes"]
-                if len(b) < 100 or len(b) > 2_000_000:
+                fr = parse_frame(msg["bytes"])
+                if fr is None or len(pending) >= pipe.cfg["max_frames"]:
                     continue
                 t_first = t_first or time.perf_counter()
-                fr = pipe.decode(b[8:], struct.unpack("<d", b[:8])[0])
-                if fr is not None and len(pending) < pipe.cfg["max_frames"]:
-                    pending.append(loop.run_in_executor(pipe.pool, pipe.analyse_frame, fr))  # overlaps capture
-            elif msg.get("text") and json.loads(msg["text"]).get("t") == "end":
+                pending.append(loop.run_in_executor(pipe.pool, decode_and_analyse, pipe, fr[1], fr[0]))  # overlaps capture
+            elif msg.get("text"):
+                d = parse_text(msg)
+                if d is None or d.get("t") != "end":
+                    continue
                 t_end = time.perf_counter()
-                frames = list(await asyncio.gather(*pending))
+                frames = [f for f in await asyncio.gather(*pending) if f is not None]
                 out = await loop.run_in_executor(
                     pipe.pool, lambda: pipe.decide(frames, sess["claimed_id"], analysed=True, aws_future=aws_fut))
                 out = finalize(out, sess, frames)
@@ -263,10 +354,26 @@ async def ws_session(ws: WebSocket, sid: str, nonce: str):
 PENDING_TTL = 120.0
 
 
-def register_pending(person_id: str, zone: str | None):
+def register_pending(person_id: str, zone: str | None, live_doubt: bool = False):
     """A face attempt matched this person but needs more proof. Codes are only accepted after such an attempt, for the
-    door that attempt was at (the client cannot switch doors), so a code alone can never open anything."""
-    state.setdefault("pending", {})[person_id] = {"ts": time.time(), "zone": zone}
+    door that attempt was at (the client cannot switch doors), so a code alone can never open anything.
+
+    live_doubt: the attempt itself may have been a presentation attack (anti-spoof gate or a veto). A code proves who
+    someone is, not that they are live, so codes are then refused until a liveness step-up (random challenge or AWS
+    Face Liveness) has passed."""
+    state.setdefault("pending", {})[person_id] = {"ts": time.time(), "zone": zone, "live_doubt": live_doubt}
+
+
+def require_code_allowed(pend: dict):
+    if pend.get("live_doubt"):
+        raise HTTPException(403, "liveness_step_required: pass the challenge (or AWS liveness) before using a code")
+
+
+LIVENESS_ONLY_DOUBTS = {"liveness:low_confidence", "liveness:no_motion_evidence"}   # what a passed challenge settles
+
+
+def liveness_doubted(reasons) -> bool:
+    return any(r == "liveness:antispoof_below_gate" or str(r).startswith("liveness:veto_") for r in reasons)
 
 
 def pending_for(person_id: str):
@@ -275,6 +382,24 @@ def pending_for(person_id: str):
         return p
     state["pending"].pop(person_id, None)
     return None
+
+
+def save_totp_last():
+    """Persist the last accepted authenticator time step per person (only when running as the server)."""
+    path = state.get("totp_last_path")
+    if path is None:
+        return
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state.get("totp_last", {})), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_totp_last(path: Path) -> dict:
+    try:
+        return {k: int(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()} if path.exists() else {}
+    except (ValueError, AttributeError):
+        log.error("unreadable %s: authenticator replay history reset", path.name)
+        return {}
 
 
 def stepup_guard() -> "stepup.AttemptGuard":
@@ -332,33 +457,37 @@ def policy_gate(out: dict, person_id: str | None, zone: str | None, extra_ok: bo
 
 def finalize(out: dict, sess: dict, frames) -> dict:
     """Step-up (random challenge), the policy/offline gate, and the lockout policy on top of the raw decision."""
-    guard: stepup.AttemptGuard = state["guard"]
     cfg = state["pipe"].cfg
     chal_passed = False
+    raw_reasons = list(out.get("reasons", []))
     if sess["challenge"]:
         chal = stepup.check_challenge(frames, sess["challenge"])
         out["challenge"] = chal
         chal_passed = bool(chal["passed"])
-        lc, ic = cfg["liveness"], cfg["identity"]
-        ident = out.get("identity") or {}
-        ident_ok = ident.get("best", 0) >= ic["id_lo"] and not ident.get("error")
+        lc = cfg["liveness"]
         live_ok = out.get("live", 0) >= (lc["live_lo"] + lc["live_hi"]) / 2
-        if (out["outcome"] == fusion.VERIFY and chal["passed"] and ident_ok and live_ok
-                and not out.get("signals_missing")):
+        # A passed challenge is evidence of a live, responsive person: it settles ONLY the motion / low-confidence
+        # liveness doubts. It never overrides the anti-spoof gate, a veto, a missing check or any identity doubt
+        # (low confidence, ambiguous, Rekognition disagreeing), which the fusion already encoded as reasons.
+        if (out["outcome"] == fusion.VERIFY and chal_passed and live_ok and not out.get("signals_missing")
+                and raw_reasons and set(raw_reasons) <= LIVENESS_ONLY_DOUBTS):
             out.update(outcome=fusion.ALLOW, reasons=["stepup_challenge_passed"])
     person_id = (out.get("identity") or {}).get("best_id")
     out = policy_gate(out, person_id, sess.get("zone"), chal_passed)
-    if sess["challenge"] and out["outcome"] != fusion.ALLOW:
-        if guard.fail(sess["key"]):
+    if sess["challenge"] and out["outcome"] != fusion.ALLOW and not (chal_passed and out["outcome"] == fusion.VERIFY):
+        if fail_attempt(sess, person_id):                  # a failed challenge (a passed one that still needs a code is not a failure)
             out.update(outcome=fusion.DENY, reasons=out["reasons"] + ["stepup:locked_out"])
     elif out["outcome"] == fusion.ALLOW:
-        guard.reset(sess["key"])
+        reset_attempts(sess)
     if out["outcome"] == fusion.VERIFY and person_id:
         ident = out.get("identity") or {}
         if (ident.get("best", 0) >= cfg["identity"]["id_lo"] and not ident.get("error")
                 and not any(str(x).startswith("spoof:") for x in out.get("reasons", []))):
-            register_pending(person_id, sess.get("zone"))
+            doubt = liveness_doubted(raw_reasons) and not chal_passed
+            register_pending(person_id, sess.get("zone"), live_doubt=doubt)
             out["stepup_person"] = person_id
+            if doubt:
+                out["stepup_needs"] = "liveness"          # the UI offers the challenge / AWS liveness first
     return out
 
 
@@ -373,8 +502,10 @@ def otp_request(r: OtpReq):
     person = state["pipe"].gallery.people.get(r.person_id)
     if not person:
         raise HTTPException(404, "unknown person")
-    if not pending_for(r.person_id):
+    pend = pending_for(r.person_id)
+    if not pend:
         raise HTTPException(403, "face check required first")
+    require_code_allowed(pend)
     email = person.get("email")
     if not email:
         raise HTTPException(409, "no email on file for this person")
@@ -400,6 +531,7 @@ def otp_verify(r: OtpVerify):
     pend = pending_for(r.person_id)
     if not pend:
         raise HTTPException(403, "face check required first")
+    require_code_allowed(pend)
     g, key = stepup_guard(), "otp:" + r.person_id
     if g.locked(key) > 0:
         raise HTTPException(429, f"locked_out:{int(g.locked(key)) + 1}s")
@@ -428,6 +560,7 @@ def totp_verify(r: TotpVerify):
     pend = pending_for(r.person_id)
     if not pend:
         raise HTTPException(403, "face check required first")
+    require_code_allowed(pend)
     g, key = stepup_guard(), "totp:" + r.person_id
     if g.locked(key) > 0:
         raise HTTPException(429, f"locked_out:{int(g.locked(key)) + 1}s")
@@ -436,6 +569,7 @@ def totp_verify(r: TotpVerify):
     ok = step is not None
     if ok:
         last[r.person_id] = step
+        save_totp_last()                                   # a used code stays used across a restart
         g.reset(key)
     else:
         g.fail(key)
@@ -458,17 +592,19 @@ def totp_setup(person_id: str):
     if not person:
         raise HTTPException(404, "unknown person")
     secret = totp.new_secret()
-    pipe.gallery.set_totp(person_id, secret)
+    synced = pipe.gallery.set_totp(person_id, secret)
     state.setdefault("totp_last", {}).pop(person_id, None)
+    save_totp_last()
     state["audit"].write("totp_setup", person_id, {"outcome": "UPDATED"})
-    return {"secret": secret, "uri": totp.provisioning_uri(secret, person["name"] + " (" + person_id + ")")}
+    return {"secret": secret, "uri": totp.provisioning_uri(secret, person["name"] + " (" + person_id + ")"),
+            "synced": synced}
 
 
 @app.get("/api/admin/people", dependencies=[Depends(require_admin)])
 def admin_people():
     cfg = state["pipe"].cfg["policy"]
     out = []
-    for pid, v in state["pipe"].gallery.people.items():
+    for pid, v in list(state["pipe"].gallery.people.items()):
         pol = v.get("policy") or {}
         out.append({"person_id": pid, "name": v["name"], "email": v.get("email"),
                     "role": v.get("role") or cfg["default_role"], "has_totp": bool(v.get("totp")),
@@ -511,11 +647,12 @@ def admin_audit(n: int = 30):
     return out
 
 
-@app.get("/api/people")
+@app.get("/api/people", dependencies=[Depends(require_admin)])
 def people():
+    """Who is enrolled (names, roles): admin only, so the public kiosk URL does not list the people to target."""
     return [{"person_id": k, "name": v["name"], "has_email": bool(v.get("email")),
              "role": v.get("role") or state["pipe"].cfg["policy"]["default_role"]}
-            for k, v in state["pipe"].gallery.people.items()]
+            for k, v in list(state["pipe"].gallery.people.items())]
 
 
 @app.delete("/api/people/{person_id}", dependencies=[Depends(require_admin)])
@@ -524,11 +661,11 @@ def delete_person(person_id: str):
         raise HTTPException(503, "offline: needs the central server")
     if person_id not in state["pipe"].gallery.people:
         raise HTTPException(404, "unknown person")
-    state["pipe"].gallery.delete(person_id)
+    synced = state["pipe"].gallery.delete(person_id)        # if central did not confirm, it is retried on every sync
     if state["pipe"].aws:
         state["pipe"].aws.delete(person_id)
     state["audit"].write("delete_person", person_id, {"outcome": "DELETED"})
-    return {"deleted": person_id}
+    return {"deleted": person_id, "synced": synced}
 
 
 # ---------------- context-aware policy, offline mode and demo controls ----------------
@@ -553,7 +690,7 @@ def audit_verify():
 
 
 @app.get("/api/status")
-def status():
+def status(request: Request):
     pipe: Pipeline = state["pipe"]
     net: Connectivity = state["net"]
     audit: AuditLog = state["audit"]
@@ -565,7 +702,7 @@ def status():
         "cache_age_h": None if last is None else round((time.time() - last) / 3600, 2),
         "clock": {"now": now.strftime("%a %d %b %H:%M"), "demo": state.get("clock_offset") is not None},
         "demo_controls": bool(pipe.cfg["policy"].get("allow_demo_clock")),
-        "admin_protected": bool(ADMIN_CODE),
+        "admin_protected": not admin_open(client_ip(request)),       # the UI asks for the code unless admin is open here
     }
 
 
@@ -574,12 +711,12 @@ class OfflineReq(BaseModel):
 
 
 @app.post("/api/offline", dependencies=[Depends(require_admin)])
-def set_offline(r: OfflineReq):
+def set_offline(r: OfflineReq, request: Request):
     if not state["pipe"].cfg["policy"].get("allow_demo_clock"):
         raise HTTPException(403, "demo controls disabled")
     state["net"].set_simulated(r.simulate)
     state["audit"].write("mode_change", "kiosk", {"outcome": "OFFLINE" if r.simulate else "ONLINE"})
-    return status()
+    return status(request)
 
 
 class ClockReq(BaseModel):
@@ -593,7 +730,7 @@ def _next(base: dt.datetime, weekday: int, hh: int, mm: int) -> dt.datetime:
 
 
 @app.post("/api/demo/clock", dependencies=[Depends(require_admin)])
-def demo_clock(r: ClockReq):
+def demo_clock(r: ClockReq, request: Request):
     cfg = state["pipe"].cfg
     if not cfg["policy"].get("allow_demo_clock"):
         raise HTTPException(403, "demo controls disabled")
@@ -610,14 +747,14 @@ def demo_clock(r: ClockReq):
         state["clock_offset"] = presets[r.preset]() - real
     else:
         raise HTTPException(422, "unknown preset")
-    return status()
+    return status(request)
 
 
 class PolicyReq(BaseModel):
     role: str | None = None
     zones: list[str] | None = None
-    valid_from: str | None = None
-    valid_to: str | None = None
+    valid_from: dt.date | None = None    # ISO date (YYYY-MM-DD); anything else is rejected with 422
+    valid_to: dt.date | None = None
 
 
 @app.put("/api/people/{person_id}/policy", dependencies=[Depends(require_admin)])
@@ -633,14 +770,18 @@ def set_person_policy(person_id: str, r: PolicyReq):
     bad = [z for z in (r.zones or []) if z != "*" and z not in pol["zones"]]
     if bad:
         raise HTTPException(422, "unknown zone: " + ",".join(bad))
-    over = {k: v for k, v in {"zones": r.zones, "valid_from": r.valid_from, "valid_to": r.valid_to}.items() if v}
-    pipe.gallery.set_policy(person_id, r.role, over or None)
+    if r.valid_from and r.valid_to and r.valid_from > r.valid_to:
+        raise HTTPException(422, "access start date is after its end date")
+    dates = {k: d.isoformat() for k, d in {"valid_from": r.valid_from, "valid_to": r.valid_to}.items() if d}
+    over = {**({"zones": r.zones} if r.zones else {}), **dates}
+    synced = pipe.gallery.set_policy(person_id, r.role, over or None)
     state["audit"].write("policy_change", person_id, {"outcome": "UPDATED"})
-    return {"ok": True}
+    return {"ok": True, "synced": synced}
 
 
 # ---------------- AWS Rekognition Face Liveness (step-up) ----------------
 LV_TTL = 300.0
+_lv_lock = threading.Lock()
 
 
 @app.get("/api/aws-config")
@@ -660,15 +801,13 @@ class LvStart(BaseModel):
 
 
 @app.post("/api/liveness/session")
-def lv_session(r: LvStart):
+def lv_session(r: LvStart, request: Request):
     pipe: Pipeline = state["pipe"]
     if state["net"].offline:
         raise HTTPException(503, "offline: AWS liveness is unavailable")
     zone = check_zone(r.zone)
-    key = r.claimed_id or r.client_id
-    wait = state["guard"].locked(key)
-    if wait > 0:
-        raise HTTPException(429, f"locked_out:{int(wait) + 1}s")
+    keys = lockout_keys(r.claimed_id, client_ip(request))
+    check_locked(keys)
     if not (pipe.aws and pipe.aws.available):
         raise HTTPException(503, "aws unavailable")
     try:
@@ -679,7 +818,7 @@ def lv_session(r: LvStart):
     lv = state.setdefault("lv", {})
     for k in [k for k, v in lv.items() if now - v["created"] > LV_TTL]:
         lv.pop(k, None)
-    lv[sid] = dict(created=now, claimed_id=r.claimed_id, key=key, used=False, zone=zone)
+    lv[sid] = dict(created=now, claimed_id=r.claimed_id, keys=keys, used=False, zone=zone)
     return {"session_id": sid}
 
 
@@ -691,14 +830,14 @@ class LvResult(BaseModel):
 def lv_result(r: LvResult):
     pipe: Pipeline = state["pipe"]
     cfg = pipe.cfg
-    sess = state.get("lv", {}).get(r.session_id)
-    if not sess or sess["used"] or time.time() - sess["created"] > LV_TTL:
-        return {"outcome": fusion.DENY, "reasons": ["session:invalid_or_replayed"]}
-    sess["used"] = True                                   # single use
-    guard: stepup.AttemptGuard = state["guard"]
+    with _lv_lock:                                        # check-and-claim atomically: single use even under concurrency
+        sess = state.get("lv", {}).get(r.session_id)
+        if not sess or sess["used"] or time.time() - sess["created"] > LV_TTL:
+            return {"outcome": fusion.DENY, "reasons": ["session:invalid_or_replayed"]}
+        sess["used"] = True
 
     def fail(reasons, outcome=fusion.DENY):
-        locked = guard.fail(sess["key"])
+        locked = fail_attempt(sess)
         if locked:
             reasons = reasons + ["stepup:locked_out"]
             outcome = fusion.DENY
@@ -737,7 +876,7 @@ def lv_result(r: LvResult):
     if (ident["best_id"] in pipe.aws.indexed and not aws_id.get("error")
             and (aws_id.get("person_id") != ident["best_id"] or aws_id.get("similarity", 0) < cfg["aws"]["min_similarity"])):
         return {**fail(["identity:providers_disagree"], fusion.VERIFY), **info, "identity": ident}
-    guard.reset(sess["key"])
+    reset_attempts(sess)
     out = {"outcome": fusion.ALLOW, "reasons": ["aws_liveness_passed", "live_and_identity_match"], "provider": "aws_face_liveness",
            "identity": {"best_id": ident["best_id"], "best": ident["best"], "mode": ident["mode"], "consistency": 1.0}, **info}
     out = policy_gate(out, ident["best_id"], sess.get("zone"), True)      # schedule applies here too
