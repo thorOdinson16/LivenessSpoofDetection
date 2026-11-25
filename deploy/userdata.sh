@@ -17,7 +17,7 @@ boto3.client("s3", region_name="__REGION__").download_file("__BUCKET__", "bundle
 PY
 tar xzf bundle.tar.gz
 
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r backend/requirements-prod.txt
 
 cat > /etc/systemd/system/liveness.service <<'UNIT'
@@ -28,9 +28,10 @@ After=network-online.target
 [Service]
 WorkingDirectory=/opt/liveness/backend
 Environment=AWS_DEFAULT_REGION=__REGION__
-Environment=LIVENESS_SES_SENDER=__SENDER__
-Environment=LIVENESS_ADMIN_CODE=__ADMIN_CODE__
-Environment=LIVENESS_DATA_KEY=__DATA_KEY__
+# secrets (admin code, data key, SES sender) are read from SSM Parameter Store at start, never written here
+Environment=LIVENESS_SSM_PREFIX=__SSM_PREFIX__
+# CloudFront is the only way in (security group): trust the viewer IP it appends to X-Forwarded-For
+Environment=LIVENESS_TRUST_PROXY=1
 Environment=OMP_NUM_THREADS=4
 ExecStart=/opt/liveness/venv/bin/python run.py
 Restart=always

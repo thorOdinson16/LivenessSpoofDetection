@@ -21,12 +21,53 @@ from botocore.exceptions import ClientError  # noqa: E402
 R = os.environ["AWS_DEFAULT_REGION"]
 STATE = ROOT / "deploy" / "state.json"
 TAG = "liveness-kiosk"
+ROLE = "liveness-kiosk-ec2"
+SSM_PREFIX = "/liveness-kiosk/"
 SENDER = os.environ.get("LIVENESS_SES_SENDER", "")  # verified SES sender, set in .env
 
 ec2 = boto3.client("ec2", region_name=R)
 iam = boto3.client("iam", region_name=R)
 s3 = boto3.client("s3", region_name=R)
 cf = boto3.client("cloudfront", region_name=R)
+ssm = boto3.client("ssm", region_name=R)
+
+
+def check_secrets() -> dict:
+    """The public URL must never run with an open admin or an unencrypted/unshared gallery: refuse to deploy."""
+    from cryptography.fernet import Fernet
+    code = os.environ.get("LIVENESS_ADMIN_CODE", "").strip()
+    key = os.environ.get("LIVENESS_DATA_KEY", "").strip()
+    problems = []
+    if len(code) < 12:
+        problems.append("LIVENESS_ADMIN_CODE must be set to at least 12 characters "
+                        "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(18))\")")
+    try:
+        Fernet(key.encode())
+    except Exception:  # noqa: BLE001
+        problems.append("LIVENESS_DATA_KEY must be a Fernet key (see .env.example)")
+    if problems:
+        sys.exit("Refusing to deploy:\n  - " + "\n  - ".join(problems))
+    return {"admin-code": code, "data-key": key, **({"ses-sender": SENDER} if SENDER else {})}
+
+
+def put_secrets(values: dict):
+    """SecureString parameters (encrypted with the account's aws/ssm key); only the instance role can read them."""
+    for name, value in values.items():
+        ssm.put_parameter(Name=SSM_PREFIX + name, Value=value, Type="SecureString", Overwrite=True)
+
+
+def role_policy(bucket: str) -> dict:
+    account = boto3.client("sts", region_name=R).get_caller_identity()["Account"]
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["rekognition:CreateCollection", "rekognition:DescribeCollection", "rekognition:IndexFaces", "rekognition:SearchFacesByImage",
+                                       "rekognition:ListFaces", "rekognition:DeleteFaces", "rekognition:CreateFaceLivenessSession", "rekognition:GetFaceLivenessSessionResults"], "Resource": "*"},
+        # only what app/providers/aws_store.py calls (no DeleteTable, no UpdateTable, ...)
+        {"Effect": "Allow", "Action": ["dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:DescribeTable", "dynamodb:CreateTable"],
+         "Resource": f"arn:aws:dynamodb:{R}:{account}:table/liveness-*"},
+        {"Effect": "Allow", "Action": ["dynamodb:ListTables"], "Resource": "*"},
+        {"Effect": "Allow", "Action": ["ses:SendEmail", "ses:GetIdentityVerificationAttributes"], "Resource": "*"},
+        {"Effect": "Allow", "Action": ["ssm:GetParameters"], "Resource": f"arn:aws:ssm:{R}:{account}:parameter{SSM_PREFIX}*"},
+        {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": f"arn:aws:s3:::{bucket}/*"}]}
 
 
 def load():
@@ -60,6 +101,7 @@ def make_bundle() -> bytes:
 
 
 def up():
+    secrets_ = check_secrets()
     s = load()
     # 1. bucket + bundle
     s.setdefault("bucket", f"liveness-kiosk-{uuid.uuid4().hex[:10]}")
@@ -75,20 +117,15 @@ def up():
     print(f"bundle uploaded ({len(data) / 1e6:.1f} MB)")
     save(s)
 
-    # 2. instance role (least privilege) + profile
-    role = "liveness-kiosk-ec2"
+    # 2. secrets in SSM, instance role (least privilege) + profile
+    put_secrets(secrets_)
+    role = ROLE
     trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
     try:
         iam.create_role(RoleName=role, AssumeRolePolicyDocument=json.dumps(trust))
     except iam.exceptions.EntityAlreadyExistsException:
         pass
-    iam.put_role_policy(RoleName=role, PolicyName="liveness-kiosk", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": ["rekognition:CreateCollection", "rekognition:DescribeCollection", "rekognition:IndexFaces", "rekognition:SearchFacesByImage",
-                                       "rekognition:ListFaces", "rekognition:DeleteFaces", "rekognition:CreateFaceLivenessSession", "rekognition:GetFaceLivenessSessionResults"], "Resource": "*"},
-        {"Effect": "Allow", "Action": ["dynamodb:*"], "Resource": "arn:aws:dynamodb:*:*:table/liveness-*"},
-        {"Effect": "Allow", "Action": ["dynamodb:ListTables", "dynamodb:CreateTable", "dynamodb:DescribeTable"], "Resource": "*"},
-        {"Effect": "Allow", "Action": ["ses:SendEmail", "ses:GetIdentityVerificationAttributes"], "Resource": "*"},
-        {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": f"arn:aws:s3:::{s['bucket']}/*"}]}))
+    iam.put_role_policy(RoleName=role, PolicyName="liveness-kiosk", PolicyDocument=json.dumps(role_policy(s["bucket"])))
     iam.attach_role_policy(RoleName=role, PolicyArn="arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore")
     try:
         iam.create_instance_profile(InstanceProfileName=role)
@@ -113,7 +150,8 @@ def up():
         ami = sorted(ec2.describe_images(Owners=["099720109477"], Filters=[
             {"Name": "name", "Values": ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]}, {"Name": "state", "Values": ["available"]}])["Images"],
             key=lambda i: i["CreationDate"], reverse=True)[0]["ImageId"]
-        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SENDER__", SENDER).replace("__ADMIN_CODE__", os.environ.get("LIVENESS_ADMIN_CODE", "")).replace("__DATA_KEY__", os.environ.get("LIVENESS_DATA_KEY", ""))
+        # user data is readable via the metadata service and DescribeInstanceAttribute: it carries NO secrets
+        ud = (ROOT / "deploy" / "userdata.sh").read_text().replace("__REGION__", R).replace("__BUCKET__", s["bucket"]).replace("__SSM_PREFIX__", SSM_PREFIX)
         r = ec2.run_instances(ImageId=ami, InstanceType="c7i.xlarge", MinCount=1, MaxCount=1, SecurityGroupIds=[sg], UserData=ud,
                               IamInstanceProfile={"Name": role},
                               BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 40, "VolumeType": "gp3"}}],
@@ -159,19 +197,29 @@ def down():
 
 
 def update():
-    """Ship the current code and frontend build to the running server and restart it. Environment settings (admin code,
-    data key, SES sender) are left as they are. Run `npm run build` in frontend/ first."""
-    import time
+    """Ship the current code and frontend build to the running server and restart it. Also refreshes the secrets in
+    SSM from .env and moves an older instance's unit file off inline secrets. Run `npm run build` in frontend/ first."""
     s = load()
     if not s.get("instance_id"):
         sys.exit("Nothing deployed yet: run `python deploy/deploy_aws.py up` first.")
+    put_secrets(check_secrets())
+    iam.put_role_policy(RoleName=ROLE, PolicyName="liveness-kiosk", PolicyDocument=json.dumps(role_policy(s["bucket"])))
     s3.put_object(Bucket=s["bucket"], Key="bundle.tar.gz", Body=make_bundle())
-    ssm = boto3.client("ssm", region_name=R)
+    unit = "/etc/systemd/system/liveness.service"
     cmds = [
+        "set -eu",                                 # any failing step fails the update (no silent half-deploys)
         "cd /opt/liveness && /opt/liveness/venv/bin/python -c \"import boto3;boto3.client('s3',region_name='%s').download_file('%s','bundle.tar.gz','bundle.tar.gz')\"" % (R, s["bucket"]),
-        "rm -rf backend/static backend/app backend/results && tar xzf bundle.tar.gz backend/static backend/app backend/results backend/config/thresholds.yaml backend/requirements-prod.txt || true",
-        "/opt/liveness/venv/bin/pip install -q -r backend/requirements-prod.txt 2>&1 | tail -1",
-        "systemctl restart liveness.service", "sleep 3", "systemctl is-active liveness.service"]
+        "rm -rf stage && mkdir stage && tar xzf bundle.tar.gz -C stage",          # unpack fully BEFORE touching the live copy
+        "/opt/liveness/venv/bin/pip install -q -r stage/backend/requirements-prod.txt > /tmp/pip.log 2>&1 || { tail -5 /tmp/pip.log; exit 1; }",
+        "rm -rf backend/static backend/app backend/results",
+        "cp -r stage/backend/static stage/backend/app backend/",
+        "if [ -d stage/backend/results ]; then cp -r stage/backend/results backend/; fi",
+        "cp stage/backend/config/thresholds.yaml backend/config/ && cp stage/backend/requirements-prod.txt backend/",
+        # migrate units written by older deploys: drop inline secrets, read them from SSM, trust only CloudFront's XFF
+        f"sed -i '/^Environment=LIVENESS_\\(ADMIN_CODE\\|DATA_KEY\\|SES_SENDER\\)=/d' {unit}",
+        f"grep -q LIVENESS_SSM_PREFIX {unit} || sed -i '/^ExecStart=/i Environment=LIVENESS_SSM_PREFIX={SSM_PREFIX}' {unit}",
+        f"grep -q LIVENESS_TRUST_PROXY {unit} || sed -i '/^ExecStart=/i Environment=LIVENESS_TRUST_PROXY=1' {unit}",
+        "systemctl daemon-reload", "systemctl restart liveness.service", "sleep 3", "systemctl is-active liveness.service"]
     cid = ssm.send_command(InstanceIds=[s["instance_id"]], DocumentName="AWS-RunShellScript", Parameters={"commands": cmds}, TimeoutSeconds=600)["Command"]["CommandId"]
     for _ in range(120):
         time.sleep(3)

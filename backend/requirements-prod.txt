@@ -1,13 +1,15 @@
+# Runtime dependencies, pinned to the versions the test suite runs on. The deployment installs exactly this file
+# (plus CPU torch, pinned in deploy/userdata.sh); requirements.txt adds only the test tools on top of it.
 fastapi==0.135.3
 uvicorn==0.44.0
 websockets==15.0.1
 pydantic==2.12.5
-numpy==1.26.4
-opencv-python-headless==4.10.0.84
-onnxruntime==1.20.1
+numpy==2.2.6
+opencv-python-headless==5.0.0.93
+onnxruntime==1.23.2
 insightface==0.7.3
-ultralytics
-PyYAML
-python-dotenv
-boto3
-cryptography
+ultralytics==8.4.21
+PyYAML==6.0.1
+python-dotenv==1.2.2
+boto3==1.43.80
+cryptography==46.0.5
