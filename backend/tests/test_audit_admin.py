@@ -105,6 +105,21 @@ def test_legacy_unchained_records_are_skipped(tmp_path):
     assert v["legacy_unchained"] == 1 and v["records"] == 2 and v["intact"]
 
 
+def test_cutting_off_the_newest_records_is_detected(tmp_path):
+    a = make(tmp_path)
+    write_n(a, 4)
+    lines = a.path.read_text(encoding="utf-8").splitlines()
+    a.path.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")      # no gap: only the head anchor shows it
+    v = a.verify_chain()
+    assert v["truncated"] and not v["intact"] and v["gaps"] == 0 and v["tampered"] == 0
+
+
+def test_intact_log_is_not_truncated(tmp_path):
+    a = make(tmp_path)
+    write_n(a, 3)
+    assert make(tmp_path).verify_chain()["intact"]                         # also after a restart
+
+
 # ---------------- admin access code ----------------
 def test_admin_open_when_no_code_configured(monkeypatch):
     monkeypatch.setattr(main, "ADMIN_CODE", "")

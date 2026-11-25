@@ -5,6 +5,10 @@ Each record commits to the previous one (SHA-256 hash chain), so an edited recor
 one leaves a gap. While central is unreachable, records are queued in `outbox.jsonl` and pushed automatically on
 reconnect; each record has a unique id used as the central write key, so retries never create duplicates.
 (The hash-chain idea is adapted from a teammate's kiosk implementation.)
+
+Cutting records off the END leaves no gap, so the latest seq/hash is also kept in `audit.head`: a log that does not
+end at its head is reported as truncated. Both files live on the same disk, so someone who can rewrite both (and
+recompute the chain) is not detected locally; the central copy in DynamoDB is the independent record for that case.
 """
 import hashlib
 import json
@@ -31,6 +35,7 @@ class AuditLog:
         base = directory or DATA_DIR
         self.path = base / "audit.jsonl"
         self.outbox_path = base / "outbox.jsonl"
+        self.head_path = base / "audit.head"
         self._lock = threading.Lock()
         self.outbox: list[dict] = []
         self.last_flush: float | None = None
@@ -70,6 +75,9 @@ class AuditLog:
             self.last_hash = rec["hash"]
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, default=float) + "\n")
+            tmp = self.head_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"seq": self.seq, "hash": self.last_hash}), encoding="utf-8")
+            tmp.replace(self.head_path)
         if not self.store:
             return
         if offline:
@@ -81,7 +89,11 @@ class AuditLog:
         """Recompute the whole chain. Edited record => hash mismatch; removed record => gap."""
         with self._lock:
             lines = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
-        prev, n, legacy, bad, gaps = GENESIS, 0, 0, 0, 0
+            try:
+                head = json.loads(self.head_path.read_text(encoding="utf-8")) if self.head_path.exists() else None
+            except ValueError:
+                head = {"seq": -1, "hash": "unreadable"}
+        prev, n, legacy, bad, gaps, last_seq = GENESIS, 0, 0, 0, 0, 0
         for line in lines:
             if not line.strip():
                 continue
@@ -98,9 +110,11 @@ class AuditLog:
                 bad += 1
             if r.get("prev_hash") != prev:
                 gaps += 1
-            prev = r["hash"]
-        return {"records": n, "legacy_unchained": legacy, "tampered": bad, "gaps": gaps,
-                "intact": bad == 0 and gaps == 0, "head": prev[:12]}
+            prev, last_seq = r["hash"], int(r.get("seq", last_seq + 1))
+        # head file written with every record: a log that no longer ends there lost its newest records
+        truncated = head is not None and (head.get("seq") != last_seq or head.get("hash") != prev)
+        return {"records": n, "legacy_unchained": legacy, "tampered": bad, "gaps": gaps, "truncated": truncated,
+                "intact": bad == 0 and gaps == 0 and not truncated, "head": prev[:12]}
 
     def _push_or_queue(self, rec):
         if not self.store.put_audit(rec):
