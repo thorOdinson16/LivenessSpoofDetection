@@ -28,7 +28,12 @@ class Connectivity:
         self._t = threading.Thread(target=self._loop, daemon=True, name="connectivity")
 
     def start(self):
-        self.check_now()
+        if self.probe is not None and not self._safe_probe():
+            self.reachable = False           # unreachable at boot: start in OFFLINE mode right away (fail safe)
+            self.failures = self.trip
+            log.warning("central unreachable at start: OFFLINE fail-safe mode")
+        else:
+            self.check_now()
         self._t.start()
 
     def stop(self):

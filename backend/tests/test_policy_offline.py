@@ -228,14 +228,94 @@ def test_failed_central_fetch_keeps_cache(tmp_path):
         def load_people(self):
             return None if self.fail else {}
         def save_person(self, *a, **k):
-            pass
+            return True
 
     st = Store()
     g = Gallery(path=tmp_path / "g.json", store=st)
     emb = [np.random.default_rng(i).normal(size=512).astype("float32") for i in range(4)]
     g.enroll("p1", "P", emb)
-    g._written["p1"] = 0                      # old enough that a genuine central deletion would remove it
     st.fail = True
     assert g.sync_from_store() is False and "p1" in g.people          # failed read: cache intact
     st.fail = False
     assert g.sync_from_store() is True and "p1" not in g.people       # genuine empty central: revoked
+
+
+# ---------------- a change central did not confirm must never be undone by the next sync ----------------
+class FlakyStore:
+    """In-memory central gallery whose writes can be made to fail."""
+    available = True
+
+    def __init__(self):
+        self.items, self.down = {}, False
+
+    def load_people(self):
+        return {k: dict(v) for k, v in self.items.items()}
+
+    def save_person(self, pid, name, templates, email=None, role=None, policy=None, totp=None):
+        if self.down:
+            return False
+        self.items[pid] = {"name": name, "email": email, "role": role, "policy": policy, "totp": totp,
+                           "templates": [t.tolist() for t in templates]}
+        return True
+
+    def delete_person(self, pid):
+        if self.down:
+            return False
+        self.items.pop(pid, None)
+        return True
+
+
+def _embs():
+    import numpy as np
+    return [np.random.default_rng(i).normal(size=512).astype("float32") for i in range(4)]
+
+
+def test_failed_central_delete_is_not_resurrected(tmp_path):
+    from app.identity import Gallery
+    st = FlakyStore()
+    g = Gallery(path=tmp_path / "g.json", store=st)
+    assert g.enroll("p1", "P", _embs()) is True and "p1" in st.items
+    st.down = True
+    assert g.delete("p1") is False                         # central did not confirm
+    assert g.sync_from_store() is True and "p1" not in g.people     # central still has p1: must NOT come back
+    g2 = Gallery(path=tmp_path / "g.json", store=st)       # survives a restart
+    assert "p1" not in g2.people and g2.pending == {"p1": "delete"}
+    st.down = False
+    assert g2.sync_from_store() and "p1" not in st.items and not g2.pending
+
+
+def test_failed_central_revocation_is_not_reverted(tmp_path):
+    from app.identity import Gallery
+    st = FlakyStore()
+    g = Gallery(path=tmp_path / "g.json", store=st)
+    g.enroll("p1", "P", _embs())
+    st.down = True
+    g.set_policy("p1", "student", {"valid_to": "2026-01-01"})
+    g.sync_from_store()
+    assert g.people["p1"]["policy"] == {"valid_to": "2026-01-01"}
+    st.down = False
+    g.sync_from_store()
+    assert st.items["p1"]["policy"] == {"valid_to": "2026-01-01"}
+
+
+def test_failed_enrolment_is_not_dropped(tmp_path):
+    from app.identity import Gallery
+    st = FlakyStore()
+    g = Gallery(path=tmp_path / "g.json", store=st)
+    g.enroll("seed", "S", _embs())
+    st.down = True
+    assert g.enroll("p2", "Q", _embs()) is False
+    g.sync_from_store()
+    assert "p2" in g.people
+    st.down = False
+    g.sync_from_store()
+    assert "p2" in st.items and "p2" in g.people
+
+
+def test_unreachable_at_boot_starts_offline():
+    net = Connectivity(lambda: False, interval_s=999, failures_to_trip=2)
+    net.start()
+    try:
+        assert net.mode == "offline"                        # never "online" just because the first probe failed
+    finally:
+        net.stop()

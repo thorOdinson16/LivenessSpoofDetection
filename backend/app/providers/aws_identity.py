@@ -28,6 +28,10 @@ class AwsIdentity:
                                config=Config(connect_timeout=1.0, read_timeout=1.2, retries={"max_attempts": 1}))
         self.available = False
         self.indexed: set[str] = set()
+        self.connect()
+
+    def connect(self) -> bool:
+        """(Re)connect to the collection. Called at start and again on reconnect if boot happened offline."""
         try:
             self.rk.describe_collection(CollectionId=COLLECTION)
             self.available = True
@@ -42,6 +46,7 @@ class AwsIdentity:
                     log.warning("rekognition unavailable: %s", type(e2).__name__)
             else:
                 log.warning("rekognition unavailable: %s", code)
+        return self.available
 
     def refresh_index(self):
         """Which people have at least one face in the collection (used to scope the cross-check)."""
