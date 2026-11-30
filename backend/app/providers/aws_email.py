@@ -10,12 +10,9 @@ SENDER = os.environ.get("LIVENESS_SES_SENDER", "")  # a verified SES identity, s
 NL = chr(10)
 
 
-def mask(email: str) -> str:
-    name, _, dom = email.partition("@")
-    return f"{name[:1]}{'*' * max(len(name) - 1, 2)}@{dom}"
-
-
 class SesMailer:
+    configured = bool(SENDER)           # without a sender no code can be emailed, so the UI does not offer it
+
     def __init__(self, region: str | None = None):
         region = region or os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
         self.ses = boto3.client("ses", region_name=region,

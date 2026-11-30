@@ -64,6 +64,11 @@ class Gallery:
             self.save()                  # re-write the local cache encrypted
             log.info("migrated %d local template set(s) to encrypted storage", len(self.people))
 
+    @property
+    def standalone(self) -> bool:
+        """No central copy (AWS is off): this gallery is the master, not a cache."""
+        return self.store is None
+
     # ---- central writes ----
     def _send(self, pid: str, op: str) -> bool:
         if op == "delete":
@@ -76,9 +81,12 @@ class Gallery:
 
     def _commit(self, pid: str, op: str) -> bool:
         """Record a local change and write it to central; keep it pending if central did not confirm. Returns synced."""
-        if self.store is None:
-            return True                                  # standalone: nothing to confirm
         self.pending[pid] = op
+        if self.store is None:
+            # Standalone: nothing to confirm now. The change is still journalled, so that a central copy switched on
+            # (again) later receives it instead of undoing it: a delete or revocation made without AWS must stick.
+            self._save_pending()
+            return True
         if self._send(pid, op):
             self.pending.pop(pid, None)
         else:

@@ -2,6 +2,7 @@
 
 Usage (from the project root):  python deploy/deploy_aws.py up | update | down
 Reads AWS credentials from the project .env via backend/app/config.py (never printed).
+Optional: only needed to run the kiosk in the cloud (pip install -r backend/requirements-aws.txt).
 """
 import io
 import json
@@ -93,6 +94,7 @@ def make_bundle() -> bytes:
         add(ROOT / "backend" / "models", "backend/models")
         add(ROOT / "backend" / "run.py", "backend/run.py")
         add(ROOT / "backend" / "requirements-prod.txt", "backend/requirements-prod.txt")
+        add(ROOT / "backend" / "requirements-aws.txt", "backend/requirements-aws.txt")
         add(ROOT / "frontend" / "dist", "backend/static")
         for name in ("iso_report.json", "identity_report.json"):      # aggregate numbers only
             if (ROOT / "eval" / "artifacts" / name).exists():
@@ -214,11 +216,11 @@ def update(code_only: bool = False):
         "set -eu",                                 # any failing step fails the update (no silent half-deploys)
         "cd /opt/liveness && /opt/liveness/venv/bin/python -c \"import boto3;boto3.client('s3',region_name='%s').download_file('%s','bundle.tar.gz','bundle.tar.gz')\"" % (R, s["bucket"]),
         "rm -rf stage && mkdir stage && tar xzf bundle.tar.gz -C stage",          # unpack fully BEFORE touching the live copy
-        "/opt/liveness/venv/bin/pip install -q -r stage/backend/requirements-prod.txt > /tmp/pip.log 2>&1 || { tail -5 /tmp/pip.log; exit 1; }",
+        "/opt/liveness/venv/bin/pip install -q -r stage/backend/requirements-prod.txt -r stage/backend/requirements-aws.txt > /tmp/pip.log 2>&1 || { tail -5 /tmp/pip.log; exit 1; }",
         "rm -rf backend/static backend/app backend/results",
         "cp -r stage/backend/static stage/backend/app backend/",
         "if [ -d stage/backend/results ]; then cp -r stage/backend/results backend/; fi",
-        "cp stage/backend/config/thresholds.yaml backend/config/ && cp stage/backend/requirements-prod.txt backend/",
+        "cp stage/backend/config/thresholds.yaml backend/config/ && cp stage/backend/requirements-prod.txt stage/backend/requirements-aws.txt backend/",
         # migrate units written by older deploys: drop inline secrets, read them from SSM, trust only CloudFront's XFF
         f"sed -i '/^Environment=LIVENESS_\\(ADMIN_CODE\\|DATA_KEY\\|SES_SENDER\\)=/d' {unit}",
         f"grep -q LIVENESS_SSM_PREFIX {unit} || sed -i '/^ExecStart=/i Environment=LIVENESS_SSM_PREFIX={SSM_PREFIX}' {unit}",

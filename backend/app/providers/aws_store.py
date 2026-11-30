@@ -25,12 +25,8 @@ class AwsStore:
         cfg = Config(connect_timeout=1.5, read_timeout=2.0, retries={"max_attempts": 1})
         self.ddb = boto3.client("dynamodb", region_name=region, config=cfg)
         self.available = False
-        # "configured" = this node is meant to have a central copy (credentials exist). Such a node that cannot reach
-        # DynamoDB right now is OFFLINE (fail-safe), not standalone; ping() keeps retrying the connection.
-        try:
-            self.configured = boto3.Session().get_credentials() is not None
-        except Exception:  # noqa: BLE001
-            self.configured = False
+        # Only built when AWS is on, so a node that cannot reach DynamoDB is OFFLINE (fail-safe), not standalone;
+        # ping() keeps retrying the connection.
         self._connect()
 
     def _connect(self) -> bool:

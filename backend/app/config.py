@@ -6,9 +6,26 @@ import yaml
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
-# Secrets (AWS keys) come from the project-root .env; never logged or committed.
+# Secrets (admin code, data key, optional AWS keys) come from the project-root .env; never logged or committed.
 load_dotenv(ROOT.parent / ".env")
 load_dotenv(ROOT / ".env")
+
+
+def aws_enabled() -> bool:
+    """AWS is optional and opt-in: LIVENESS_AWS=1, or a cloud deployment (which sets LIVENESS_SSM_PREFIX).
+
+    Credentials lying around (environment, ~/.aws) never switch it on. Once on, a central service that cannot be reached
+    puts the kiosk in OFFLINE fail-safe mode; off, it runs standalone and no AWS code is loaded."""
+    flag = os.environ.get("LIVENESS_AWS", "").strip().lower()
+    if not flag:
+        return bool(os.environ.get("LIVENESS_SSM_PREFIX", "").strip())
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    # a typo must not silently drop the central cross-checks and revocations
+    raise ValueError("LIVENESS_AWS must be 1 or 0")
+
 
 # Cloud deployment: secrets live in SSM Parameter Store (SecureString), never in user data or the systemd unit.
 SSM_SECRETS = {"admin-code": "LIVENESS_ADMIN_CODE", "data-key": "LIVENESS_DATA_KEY", "ses-sender": "LIVENESS_SES_SENDER"}

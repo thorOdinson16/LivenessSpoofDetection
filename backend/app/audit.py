@@ -62,7 +62,9 @@ class AuditLog:
 
     @property
     def pending(self) -> int:
-        return len(self.outbox)
+        """Records waiting for the central copy. Without one nothing is waiting; any left over from an earlier central
+        setup stay on disk and are sent if it is switched on again."""
+        return len(self.outbox) if self.store else 0
 
     def write(self, kind: str, subject: str, payload: dict):
         offline = bool(self.is_offline())

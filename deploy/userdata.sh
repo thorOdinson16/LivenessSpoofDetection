@@ -18,7 +18,7 @@ PY
 tar xzf bundle.tar.gz
 
 pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r backend/requirements-prod.txt
+pip install -r backend/requirements-prod.txt -r backend/requirements-aws.txt
 
 cat > /etc/systemd/system/liveness.service <<'UNIT'
 [Unit]
@@ -28,6 +28,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=/opt/liveness/backend
 Environment=AWS_DEFAULT_REGION=__REGION__
+Environment=LIVENESS_AWS=1
 # secrets (admin code, data key, SES sender) are read from SSM Parameter Store at start, never written here
 Environment=LIVENESS_SSM_PREFIX=__SSM_PREFIX__
 # CloudFront is the only way in (security group): trust the viewer IP it appends to X-Forwarded-For

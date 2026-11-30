@@ -23,7 +23,6 @@ from .audit import AuditLog
 from .config import DATA_DIR
 from .connectivity import Connectivity
 from .pipeline import Pipeline
-from .providers.aws_email import SesMailer, mask
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("liveness.api")
@@ -86,15 +85,19 @@ async def lifespan(app: FastAPI):
     pipe = Pipeline()
     pipe.warmup()
     cfg = pipe.cfg
-    # No central configured (no AWS credentials) => standalone. Configured but unreachable at boot => OFFLINE mode.
-    probe = pipe.store.ping if (pipe.store and (pipe.store.available or pipe.store.configured)) else None
+    # AWS off => no central => standalone. AWS on but unreachable at boot => OFFLINE mode.
+    probe = pipe.store.ping if pipe.store else None
+    mailer = None
+    if pipe.use_aws:                     # pipeline start already checked that the AWS packages are installed
+        from .providers.aws_email import SesMailer
+        mailer = SesMailer()
 
     net = Connectivity(probe, cfg["offline"]["check_interval_s"], cfg["offline"]["failures_to_trip"],
                        on_reconnect=lambda: resync())
     audit = AuditLog(store=pipe.store, is_offline=lambda: net.offline)
     pipe.is_offline = lambda: net.offline
     state.update(
-        pipe=pipe, mailer=SesMailer(), sessions={}, otp=stepup.OtpProvider(), audit=audit, net=net, clock_offset=None,
+        pipe=pipe, mailer=mailer, sessions={}, otp=stepup.OtpProvider(), audit=audit, net=net, clock_offset=None,
         totp_last_path=DATA_DIR / "totp_last.json", totp_last=load_totp_last(DATA_DIR / "totp_last.json"),
         guard=stepup.AttemptGuard(**{k: cfg["stepup"][k] for k in ("max_attempts", "lockout_s")}),
     )
@@ -433,7 +436,8 @@ def policy_gate(out: dict, person_id: str | None, zone: str | None, extra_ok: bo
     out["mode"] = "offline" if offline else "online"
     if out.get("outcome") != fusion.ALLOW:
         return out
-    if offline:                                   # an old cache must not be trusted indefinitely
+    # an old cache of a central copy must not be trusted indefinitely (standalone: the local gallery IS the master)
+    if offline and not getattr(pipe.gallery, "standalone", False):
         age_h = (time.time() - (pipe.gallery.last_sync or 0)) / 3600
         if age_h > cfg["offline"]["max_cache_age_h"]:
             out.update(outcome=fusion.DENY, reasons=["offline:cache_stale"])
@@ -509,13 +513,16 @@ def otp_request(r: OtpReq):
     email = person.get("email")
     if not email:
         raise HTTPException(409, "no email on file for this person")
+    mailer = state.get("mailer")
+    if mailer is None:
+        raise HTTPException(503, "emailed codes are not set up on this kiosk")
     code = state["otp"].issue(r.person_id)
-    ok, why = state["mailer"].send_otp(email, code, person["name"])
+    ok, why = mailer.send_otp(email, code, person["name"])
     if not ok:
         state["otp"].codes.pop(r.person_id, None)         # never leave a usable code that was not delivered
         raise HTTPException(502, "email_not_sent:" + why)
     log.info("OTP emailed for %s", r.person_id)
-    return {"sent": True, "to": mask(email)}
+    return {"sent": True, "to": stepup.mask_email(email)}
 
 
 class OtpVerify(BaseModel):
@@ -703,7 +710,20 @@ def status(request: Request):
         "clock": {"now": now.strftime("%a %d %b %H:%M"), "demo": state.get("clock_offset") is not None},
         "demo_controls": bool(pipe.cfg["policy"].get("allow_demo_clock")),
         "admin_protected": not admin_open(client_ip(request)),       # the UI asks for the code unless admin is open here
+        "features": features(),
     }
+
+
+# written when the Face Liveness identity pool is set up; the browser widget needs it
+AWS_RESOURCES = Path(__file__).resolve().parent.parent / "config" / "aws_resources.json"
+
+
+def features() -> dict:
+    """What the optional AWS add-on provides on this kiosk, so the UI offers only what can work."""
+    pipe, mailer = state["pipe"], state.get("mailer")
+    return {"central": getattr(pipe, "store", None) is not None,
+            "email_codes": bool(mailer and mailer.configured),
+            "aws_liveness": getattr(pipe, "aws", None) is not None and AWS_RESOURCES.exists()}
 
 
 class OfflineReq(BaseModel):
@@ -786,12 +806,9 @@ _lv_lock = threading.Lock()
 
 @app.get("/api/aws-config")
 def aws_config():
-    import json as _json
-    from .config import ROOT
-    p = ROOT / "config" / "aws_resources.json"
-    if not p.exists():
+    if not features()["aws_liveness"]:
         raise HTTPException(404, "aws liveness not configured")
-    return _json.loads(p.read_text(encoding="utf-8"))
+    return json.loads(AWS_RESOURCES.read_text(encoding="utf-8"))
 
 
 class LvStart(BaseModel):

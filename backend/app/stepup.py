@@ -11,6 +11,11 @@ ACTIONS = ["turn_left", "turn_right", "blink_twice"]
 # raw (unmirrored) camera: the user's LEFT => nose moves to image-RIGHT => yaw > 0
 
 
+def mask_email(email: str) -> str:
+    name, _, dom = email.partition("@")
+    return f"{name[:1]}{'*' * max(len(name) - 1, 2)}@{dom}"
+
+
 def new_challenge(n=2) -> list[str]:
     pool = ACTIONS[:]
     secrets.SystemRandom().shuffle(pool)

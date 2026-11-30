@@ -7,11 +7,9 @@ import cv2
 import numpy as np
 
 from . import fusion, quality
-from .config import load_thresholds
+from .config import aws_enabled, load_thresholds
 from .face_engine import FaceEngine
 from .identity import Gallery
-from .providers.aws_identity import AwsIdentity
-from .providers.aws_store import AwsStore
 from .signals.antispoof import AntiSpoof
 from .signals.device import DeviceFinder
 from .signals.moire import Moire
@@ -22,15 +20,30 @@ from .types import Frame, Signal
 log = logging.getLogger("liveness.pipeline")
 
 
+def aws_providers():
+    """The AWS classes, imported only when AWS is on, so boto3 is not needed otherwise."""
+    try:
+        from .providers.aws_identity import AwsIdentity
+        from .providers.aws_store import AwsStore
+    except ImportError as e:
+        raise RuntimeError("AWS is on but its packages are missing: pip install -r backend/requirements-aws.txt "
+                           "(or set LIVENESS_AWS=0)") from e
+    return AwsStore, AwsIdentity
+
+
 class Pipeline:
     def __init__(self, cfg: dict | None = None, gallery: Gallery | None = None):
         self.cfg = cfg or load_thresholds()
         self.engine = FaceEngine()
         self.antispoof, self.device = AntiSpoof(), DeviceFinder()
         self.moire, self.motion, self.planar = Moire(), Motion(), Planarity()
-        self.store = AwsStore() if gallery is None and self.cfg.get("aws", {}).get("enabled", True) else None
+        self.use_aws = aws_enabled() and self.cfg.get("aws", {}).get("enabled", True)
+        store_cls, identity_cls = aws_providers() if self.use_aws else (None, None)
+        if not self.use_aws:
+            log.info("AWS is off: running standalone (set LIVENESS_AWS=1 to use it)")
+        self.store = store_cls() if self.use_aws and gallery is None else None
         self.gallery = gallery or Gallery(store=self.store)
-        self.aws = AwsIdentity() if self.cfg.get("aws", {}).get("enabled", True) else None
+        self.aws = identity_cls() if self.use_aws else None
         self.pool = ThreadPoolExecutor(max_workers=6)
         self.ready = False
         self.is_offline = lambda: False          # set by the API layer (connectivity monitor)

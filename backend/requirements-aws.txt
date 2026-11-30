@@ -1,0 +1,2 @@
+# OPTIONAL: only for the AWS add-on (LIVENESS_AWS=1) and for deploy/deploy_aws.py. The kiosk runs without it.
+boto3==1.43.80

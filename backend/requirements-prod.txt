@@ -1,5 +1,5 @@
-# Runtime dependencies, pinned to the versions the test suite runs on. The deployment installs exactly this file
-# (plus CPU torch, pinned in deploy/userdata.sh); requirements.txt adds only the test tools on top of it.
+# Runtime dependencies, pinned to the versions the test suite runs on. The deployment installs this file plus
+# requirements-aws.txt (and CPU torch, pinned in deploy/userdata.sh); requirements.txt adds only the test tools.
 fastapi==0.135.3
 uvicorn==0.44.0
 websockets==15.0.1
@@ -11,5 +11,4 @@ insightface==0.7.3
 ultralytics==8.4.21
 PyYAML==6.0.1
 python-dotenv==1.2.2
-boto3==1.43.80
 cryptography==46.0.5
