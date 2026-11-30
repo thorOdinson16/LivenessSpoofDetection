@@ -1,0 +1,127 @@
+name: CI/CD
+
+# CI: every pull request and every push to main runs the tests and builds the UI.
+# CD: main is then shipped to the running kiosk server, only once the repository variables in deploy/CICD.md are set.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # never cancel a run that may be deploying
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements*.txt
+            eval/requirements.txt
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip wheel
+          # CPU torch first (same versions as deploy/userdata.sh), so pip does not pull the much larger CUDA build
+          pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r backend/requirements.txt -r eval/requirements.txt
+      - name: Tests
+        # test_smoke needs the model weights and a face photo, which is deliberately not in the repository
+        run: python -m pytest -q --ignore=backend/tests/test_smoke.py
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to AWS
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write          # short-lived AWS credentials through OIDC: no AWS keys are stored in GitHub
+    env:
+      AWS_DEFAULT_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      DEPLOY_STATE: ${{ vars.DEPLOY_STATE }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Deployment state
+        run: |
+          if [ -z "$DEPLOY_STATE" ]; then
+            echo "::error::Set the DEPLOY_STATE repository variable to the contents of deploy/state.json (see deploy/CICD.md)"
+            exit 1
+          fi
+          printf '%s' "$DEPLOY_STATE" > deploy/state.json
+          python3 -c "import json; s = json.load(open('deploy/state.json')); assert s['bucket'] and s['instance_id']"
+      - name: Model weights (checksum verified)
+        run: |
+          cd backend/models
+          base=https://github.com/yakhyo/face-anti-spoofing/releases/download/weights
+          curl -fsSL --retry 3 -O "$base/MiniFASNetV2.onnx" -O "$base/MiniFASNetV1SE.onnx"
+          curl -fsSL --retry 3 -O https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8n.pt
+          sha256sum -c ../../deploy/models.sha256
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - name: Deploy tools
+        run: pip install -c backend/requirements-prod.txt -r backend/requirements-aws.txt python-dotenv PyYAML
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+      - name: Update the running server
+        run: python deploy/deploy_aws.py update --code-only
+      - name: Health check
+        run: |
+          url=$(python3 -c "import json; print(json.load(open('deploy/state.json')).get('url', ''))")
+          if [ -z "$url" ]; then echo "::warning::No url in DEPLOY_STATE: health check skipped"; exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 10 "$url/health" -o health.json &&
+               python3 -c "import json, sys; h = json.load(open('health.json')); sys.exit(not (h['ready'] and h['antispoof'] and h['device']))"; then
+              cat health.json
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The server did not report ready with all models within the time limit"
+          exit 1
