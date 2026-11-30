@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 
 const pretty = (z) => z.replace('-', ' ');
 
-export default function People({ adminOk, headers, pol, offline, onChanged }) {
+export default function People({ adminOk, headers, pol, offline, emailCodes, onChanged }) {
   const [rows, setRows] = useState([]);
   const [msg, setMsg] = useState('');
   const [edit, setEdit] = useState(null);
@@ -48,7 +48,7 @@ export default function People({ adminOk, headers, pol, offline, onChanged }) {
     <section className="card pad">
       <div className="cap">Enrolled people</div>
       {msg && <p className="msg bad">{msg}</p>}
-      {offline && <p className="msg warn">Offline: changes need the central server and are paused.</p>}
+      {offline && <p className="msg warn">Offline: changes are paused.</p>}
       <div className="tblwrap">
         <table className="tbl">
           <thead><tr><th>Person</th><th>Role</th><th>Doors</th><th>Valid</th><th>Authenticator</th><th /></tr></thead>
@@ -56,7 +56,7 @@ export default function People({ adminOk, headers, pol, offline, onChanged }) {
             {rows.length === 0 && <tr><td colSpan="6" className="muted">Nobody is enrolled yet.</td></tr>}
             {rows.map((p) => (
               <tr key={p.person_id}>
-                <td><b>{p.name}</b><div className="muted">{p.person_id}{p.email ? ` · ${p.email}` : ' · no email'}</div></td>
+                <td><b>{p.name}</b><div className="muted">{p.person_id}{p.email ? ` · ${p.email}` : emailCodes ? ' · no email' : ''}</div></td>
                 <td>{p.role}</td>
                 <td>{p.zones ? p.zones.map(pretty).join(', ') : 'role default'}</td>
                 <td>{p.valid_from || p.valid_to ? `${p.valid_from || '…'} to ${p.valid_to || '…'}` : 'always'}</td>

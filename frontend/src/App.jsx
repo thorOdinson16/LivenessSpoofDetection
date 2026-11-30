@@ -213,12 +213,14 @@ export default function App() {
     }
   };
 
+  const feat = net?.features || {};                         // optional AWS add-on: offer only what the server has
+
   // Who the codes are for: the person picked, or the person the face check identified (face-only lookups).
   const stepPerson = claimed || result?.stepup_person || result?.identity?.best_id || '';
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const explain = (r, j) => {
     const d = String(j.detail || '');
-    if (r.status === 403 && d.startsWith('liveness_step_required')) return 'Liveness was not confirmed: do the quick challenge (or AWS liveness) first, then use a code.';
+    if (r.status === 403 && d.startsWith('liveness_step_required')) return `Liveness was not confirmed: do the quick challenge${feat.aws_liveness ? ' (or AWS liveness)' : ''} first, then use a code.`;
     if (r.status === 403) return 'Do a face check first: codes only work right after a face attempt.';
     if (r.status === 409) return d.startsWith('no email') ? 'No email on file for this person.' : 'No authenticator is set up for this person.';
     if (r.status === 429) return 'Too many wrong codes: wait a minute.';
@@ -249,6 +251,7 @@ export default function App() {
 
   const busy = phase === 'capturing' || phase === 'deciding';
   const offline = net?.mode === 'offline';
+  const standalone = !!net && !feat.central;                // no AWS: this kiosk is the only copy
   const locked = linkLost;
   const camClass = phase === 'capturing' ? 'rec' : result?.outcome === 'ALLOW' ? 'allow' : result?.outcome === 'DENY' ? 'deny' : result?.outcome === 'REQUEST_VERIFICATION' ? 'verify' : '';
   const chip = phase === 'capturing' ? 'Capturing' : phase === 'deciding' ? 'Analysing' : 'Ready';
@@ -264,7 +267,7 @@ export default function App() {
         </div>
         <div className="status">
           <i className={`dot ${linkLost ? 'bad' : offline ? 'warn' : health?.ready ? 'on' : ''}`} />
-          {linkLost ? 'Kiosk service unreachable' : offline ? 'Offline fail-safe' : health ? (health.ready ? `Online · ${health.enrolled} enrolled` : 'Server not ready') : 'Connecting…'}
+          {linkLost ? 'Kiosk service unreachable' : offline ? 'Offline fail-safe' : health ? (health.ready ? `${standalone ? 'Local' : 'Online'} · ${health.enrolled} enrolled` : 'Server not ready') : 'Connecting…'}
           {net?.clock?.now && <span className={`clock ${net.clock.demo ? 'demo' : ''}`}>{net.clock.demo ? 'Demo clock ' : ''}{net.clock.now}</span>}
         </div>
         <div className="seg">
@@ -289,8 +292,9 @@ export default function App() {
       )}
       {!locked && offline && (
         <div className="banner warn">
-          <b>Offline fail-safe mode.</b> Central services are unreachable, so decisions use stricter local checks and an active
-          challenge is required before entry. Emailed codes, AWS liveness and enrolment are paused.
+          <b>Offline fail-safe mode.</b> {standalone ? 'A lost connection is being simulated' : 'Central services are unreachable'},
+          so decisions use stricter local checks and an active challenge is required before entry.{' '}
+          {standalone ? 'Enrolment and changes are paused.' : 'Emailed codes, AWS liveness and enrolment are paused.'}
           {net.pending_sync > 0 && <span> {net.pending_sync} decision{net.pending_sync === 1 ? '' : 's'} waiting to sync.</span>}
         </div>
       )}
@@ -342,7 +346,7 @@ export default function App() {
                 <select value={enrollRole} onChange={(e) => setEnrollRole(e.target.value)}>
                   {Object.keys(pol?.roles || { student: 1 }).map((r) => <option key={r} value={r}>{r}</option>)}
                 </select></div>
-              <div className="field"><label>Email (for codes)</label><input type="email" value={enrollEmail} onChange={(e) => setEnrollEmail(e.target.value)} placeholder="name@example.com" /></div>
+              {feat.email_codes && <div className="field"><label>Email (for codes)</label><input type="email" value={enrollEmail} onChange={(e) => setEnrollEmail(e.target.value)} placeholder="name@example.com" /></div>}
               <button className="btn primary" disabled={busy || locked || offline || !adminOk || !enrollId.trim() || !enrollName.trim()} onClick={runEnroll}>{busy ? 'Working…' : 'Enrol face'}</button>
             </div>
           )}
@@ -358,9 +362,9 @@ export default function App() {
               <div className="cap">Additional verification</div>
               <div className="btnrow">
                 <button className="btn primary" onClick={() => runVerify(true)} disabled={busy}>Quick challenge</button>
-                <button className="btn" onClick={() => setLvOpen(true)} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>AWS liveness check</button>
+                {feat.aws_liveness && <button className="btn" onClick={() => setLvOpen(true)} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>AWS liveness check</button>}
                 <button className="btn" onClick={() => runVerify(false)} disabled={busy}>Recapture</button>
-                {stepPerson && <button className="btn" onClick={requestOtp} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>Email a code</button>}
+                {stepPerson && feat.email_codes && <button className="btn" onClick={requestOtp} disabled={busy || offline} title={offline ? 'Needs the central server' : ''}>Email a code</button>}
               </div>
               {otpInfo && (
                 <div className="otp">
@@ -381,14 +385,14 @@ export default function App() {
                   <span className="hint">Works offline</span>
                 </div>
               )}
-              {result?.stepup_needs === 'liveness' && <p className="hint">Liveness was not confirmed: start with the quick challenge or the AWS liveness check. Codes work after that.</p>}
+              {result?.stepup_needs === 'liveness' && <p className="hint">Liveness was not confirmed: start with the quick challenge{feat.aws_liveness ? ' or the AWS liveness check' : ''}. Codes work after that.</p>}
               {stepMsg && <p className="msg bad">{stepMsg}</p>}
             </div>
           )}
           {result?.signals && <Signals s={result.signals} />}
         </aside>
       </main>
-      {tab === 'people' && <People adminOk={adminOk} headers={adminHeaders} pol={pol} offline={offline} onChanged={loadPeople} />}
+      {tab === 'people' && <People adminOk={adminOk} headers={adminHeaders} pol={pol} offline={offline} emailCodes={feat.email_codes} onChanged={loadPeople} />}
       {tab === 'audit' && <Audit adminOk={adminOk} headers={adminHeaders} active />}
       {tab === 'results' && <Results adminOk={adminOk} headers={adminHeaders} active />}
       {net && (
@@ -434,7 +438,7 @@ export default function App() {
               <input type="checkbox" checked={!!net.simulated} onChange={(e) => setOffline(e.target.checked)} />
               <span>Simulate lost connection</span>
             </label>
-            <span className="hint">{net.pending_sync > 0 ? `${net.pending_sync} decision(s) queued for sync` : 'Sync queue empty'}</span>
+            {!standalone && <span className="hint">{net.pending_sync > 0 ? `${net.pending_sync} decision(s) queued for sync` : 'Sync queue empty'}</span>}
           </div>
         </section>
       )}
