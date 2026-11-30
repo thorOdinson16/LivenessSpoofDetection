@@ -196,14 +196,18 @@ def down():
     print("S3 bucket, IAM role and security group were left in place (free); remove them manually if desired.")
 
 
-def update():
+def update(code_only: bool = False):
     """Ship the current code and frontend build to the running server and restart it. Also refreshes the secrets in
-    SSM from .env and moves an older instance's unit file off inline secrets. Run `npm run build` in frontend/ first."""
+    SSM from .env and moves an older instance's unit file off inline secrets. Run `npm run build` in frontend/ first.
+
+    code_only (used by CI/CD) leaves the secrets and the instance role alone, so the caller needs neither the secrets
+    nor any IAM rights. Run a full update from your own machine when either of those changes."""
     s = load()
     if not s.get("instance_id"):
         sys.exit("Nothing deployed yet: run `python deploy/deploy_aws.py up` first.")
-    put_secrets(check_secrets())
-    iam.put_role_policy(RoleName=ROLE, PolicyName="liveness-kiosk", PolicyDocument=json.dumps(role_policy(s["bucket"])))
+    if not code_only:
+        put_secrets(check_secrets())
+        iam.put_role_policy(RoleName=ROLE, PolicyName="liveness-kiosk", PolicyDocument=json.dumps(role_policy(s["bucket"])))
     s3.put_object(Bucket=s["bucket"], Key="bundle.tar.gz", Body=make_bundle())
     unit = "/etc/systemd/system/liveness.service"
     cmds = [
@@ -227,9 +231,14 @@ def update():
         if r["Status"] not in ("Pending", "InProgress", "Delayed"):
             out = " ".join(r["StandardOutputContent"].split())[-40:]
             print("update:", r["Status"], "|", out, "|", r["StandardErrorContent"].strip()[:200])
+            if r["Status"] != "Success":
+                sys.exit(1)
             return
-    print("update: still running; check the instance with SSM")
+    sys.exit("update: still running; check the instance with SSM")
 
 
 if __name__ == "__main__":
-    {"up": up, "down": down, "update": update}[sys.argv[1]]()
+    if sys.argv[1:] == ["update", "--code-only"]:
+        update(code_only=True)
+    else:
+        {"up": up, "down": down, "update": update}[sys.argv[1]]()
