@@ -8,6 +8,8 @@
 >   only the anti-spoof model separates live from attack, and ALLOW now gates on it (11.6).
 > - Section 3's timing budget is replaced by measured latency (11.4): the 2 s target is met by the local kiosk, not the cloud copy.
 > - Section 4's fusion is now gate-first (11.6); sections 10 and 12 describe the schedule, offline mode and step-up as built.
+> - AWS is now **optional and off by default** (12.6). Wherever a later section describes DynamoDB, Rekognition, SES, Face
+>   Liveness or the cloud deployment, it applies only with AWS on.
 
 ## 0. What "rock solid" means here
 
@@ -439,6 +441,15 @@ lists every setting; `python deploy/deploy_aws.py update` ships new code to a ru
   Authenticator replay history survives restarts. The audit log detects a cut-off tail.
 - Deployment: secrets in SSM Parameter Store (not user data or the unit file), refused without strong secrets, narrower
   DynamoDB permissions, `update` stages the bundle and fails loudly; runtime dependencies pinned to the tested versions.
+
+### 12.6 AWS made optional
+- Opt-in with `LIVENESS_AWS=1` (a cloud deployment is on automatically). Credentials alone no longer switch it on, which
+  replaces the "central configured = credentials exist" rule of 12.5. With AWS on, an unreachable central service still
+  means OFFLINE fail-safe mode.
+- Off: no `boto3` import or install, local gallery as master (never "stale"), no emailed codes, Face Liveness or
+  Rekognition cross-check, and the UI does not offer them. There is no independent copy of the audit log.
+- Gallery changes made while off are journalled in `gallery.pending.json` and applied to the central copy if AWS is
+  switched on again, so a delete or revocation still sticks. Not yet verified against live AWS.
 
 ### 12.4 Still open
 More people are needed to re-check the 0.95 anti-spoof gate; printed photos and masks are untested; the step-up challenge and
